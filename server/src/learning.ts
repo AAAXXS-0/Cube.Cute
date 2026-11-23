@@ -5,6 +5,7 @@ import { ApiError, canonicalJson, versionRef } from "./model.ts";
 import type { Checkpoint, Focus, Ref, ResumeRequest, StudyNode, StudyRecord, StudyRoute, TeacherInput } from "./model.ts";
 import { enqueue, publicJobColumns } from "./jobs.ts";
 import { readGoalState } from "./study-goals.ts";
+import { searchStudyRecords } from "./study-records.ts";
 
 export const learnerRecordKinds = ["note", "explanation", "exercise"] as const;
 
@@ -118,10 +119,14 @@ export async function askTeacher(
 ) {
   const focus = requireCurrent(current);
   const node = await requireNode(client, learner, focus.node_id);
-  await checkRefs(client, learner, refs);
+  const referenceMaterials = [];
+  for (const ref of refs) referenceMaterials.push({ ref, document: await readRef(client, learner, ref) });
   const question = newRecord(focus, "question", body, refs);
   await putVersion(client, learner, focus.graph_id, "record", question, focus.node_id);
-  const input: TeacherInput = { focus, focus_node: node, record: question, intent };
+  const contextRecords = intent === "ask" ? await searchStudyRecords(client, learner, focus.graph_id, body) : [];
+  const input: TeacherInput = {
+    focus, focus_node: node, record: question, intent, context_records: contextRecords, reference_materials: referenceMaterials,
+  };
   const jobId = await enqueue(client, learner, "teacher_message", focus, input);
   return { record_ref: versionRef("record", question), job_id: jobId };
 }

@@ -19,6 +19,7 @@ import { decideRouteProposal } from "./route-proposals.ts";
 import type { RouteDecision } from "./route-proposals.ts";
 import { decideCandidate, updateMilestone } from "./study-goals.ts";
 import type { MergeInput } from "./study-merge.ts";
+import { exportMarkdown } from "./study-records.ts";
 import { createGraph } from "./textbook.ts";
 import type { PlanInput } from "./textbook.ts";
 
@@ -218,6 +219,17 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
       .header("content-disposition", `attachment; filename*=UTF-8''${filename}`)
       .header("x-content-type-options", "nosniff")
       .send(file.original);
+  });
+
+  app.get<{ Querystring: { graph_id: string; node_id?: string } }>(prefix + "/exports/markdown", {
+    schema: { querystring: object({ graph_id: id, node_id: id }, ["graph_id"]) },
+  }, async (request, reply) => {
+    const { graph_id, node_id } = request.query;
+    const markdown = await read((client) => exportMarkdown(client, learner, graph_id, node_id));
+    return reply.type("text/markdown; charset=utf-8")
+      .header("content-disposition", 'attachment; filename="cube-cute-notes.md"')
+      .header("x-content-type-options", "nosniff")
+      .send(markdown);
   });
 
   app.post<{ Body: Pick<StudyGraph, "mode" | "title" | "goal" | "origin_ref"> }>(prefix + "/graphs", {

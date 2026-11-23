@@ -7,8 +7,9 @@ import { fixture, miniTextbook } from "../src/fixtures.ts";
 import { createGoalProvider, mockGoal, parseGoalPlan } from "../src/goal-provider.ts";
 import type { GoalPlan } from "../src/goal-provider.ts";
 import { workOnce } from "../src/jobs.ts";
-import type { GoalRequest, Ref, StudyGraph, StudyNode, StudyRecord, StudyRoute } from "../src/model.ts";
+import type { GoalRequest, Ref, StudyGraph, StudyNode, StudyRecord, StudyRoute, TeacherInput } from "../src/model.ts";
 import { migrate, seed } from "../src/setup.ts";
+import { createTeacherProvider, parseTeacherAnswer } from "../src/teacher-provider.ts";
 import { mockResume, mockTextbook } from "../src/workflows.ts";
 
 const connectionString = process.env.TEST_DATABASE_URL;
@@ -20,7 +21,8 @@ interface Job {
   error?: { code: string };
   result?: {
     kind: string; candidate_ids?: string[]; milestone_id?: string; node_id?: string;
-    summary_ref?: Ref; suggestion_id?: string; preview?: { nodes: { action: string }[] };
+    summary_ref?: Ref; record_ref?: Ref; used_refs?: Ref[];
+    suggestion_id?: string; preview?: { nodes: { action: string }[] };
   };
 }
 
@@ -135,13 +137,18 @@ test("goal preparation, learner decisions and manual merges over HTTP and Postgr
       });
       focus = entered.focus;
       const written = await api<{ record_ref: Ref }>("POST", `/nodes/${nodeId}/records`, 201, {
-        kind: "note", action: "save", expected_focus_revision: focus.revision, body_md, refs: [],
+        kind: "note", action: "save", expected_focus_revision: focus.revision, body_md,
+        refs: nodeId === second.node_id ? dns.source_refs : ttl.source_refs,
       });
       notes.push(written.record_ref);
     }
     await api("PATCH", "/records/" + notes[1].id, 200, {
       base_revision: 1, expected_focus_revision: focus.revision,
-      kind: "note", action: "save", refs: [], body_md: "这是之后的修订。",
+      kind: "note", action: "save", refs: [], body_md: "这是之后的修订。TTL 到期后要重新查询。",
+    });
+    await api("PATCH", "/records/" + notes[1].id, 200, {
+      base_revision: 2, expected_focus_revision: focus.revision,
+      kind: "note", action: "save_draft", refs: [], body_md: "未提交的私人草稿",
     });
 
     const update = await api<{ milestone: Milestone }>("PATCH", "/milestones/" + prepared.result.milestone_id, 200, {
@@ -175,10 +182,52 @@ test("goal preparation, learner decisions and manual merges over HTTP and Postgr
     await decide(preview.suggestion_id!, "adopt");
     const published = await workspace(graph.id);
     assert.equal(published.graph.status, "ready");
-    assert.equal(published.routes.find(({ kind }) => kind === "full")?.node_ids[0], second.node_id);
+    const full = published.routes.find(({ kind }) => kind === "full")!;
+    assert.equal(full.node_ids[0], second.node_id);
     assert.ok(published.nodes.some(({ kind }) => kind === "summary"));
     assert.equal((await read<StudyRecord>(notes[0])).node_id, second.node_id);
     assert.equal(published.milestones[0].status, "achieved");
+
+    const entered = await api<{ focus: Workspace["focus"] }>("POST", "/focus/start", 200, {
+      node_id: full.node_ids[1], expected_focus_revision: focus.revision,
+    });
+    focus = entered.focus;
+    const related = await api<{ job_id: string }>("POST", "/teacher/messages", 202, {
+      expected_focus_revision: focus.revision, message_md: "权威服务器如何影响 TTL 到期后的答案？", refs: [],
+    });
+    const editing = await api<{ focus: Workspace["focus"] }>("POST", "/focus/start", 200, {
+      node_id: second.node_id, expected_focus_revision: focus.revision,
+    });
+    focus = editing.focus;
+    await api("PATCH", "/records/" + notes[0].id, 200, {
+      base_revision: 1, expected_focus_revision: focus.revision,
+      kind: "note", action: "save", refs: dns.source_refs, body_md: "这条新版笔记保留了出处。",
+    });
+    await workOnce(pool, mockResume);
+    const contextual = (await job(related.job_id)).result!;
+    assert.ok(contextual.used_refs?.some(({ id, revision }) => id === notes[0].id && revision === 1));
+    const answer = await read<StudyRecord>(contextual.record_ref!);
+    assert.equal(answer.node_id, full.node_ids[1]);
+    assert.match(answer.body_md, /权威服务器提供原始区域数据/);
+    assert.doesNotMatch(answer.body_md, /新版笔记/);
+
+    const unrelated = await api<{ record_ref: Ref; job_id: string }>("POST", "/teacher/messages", 202, {
+      expected_focus_revision: focus.revision, message_md: "怎样使用卷积层分类图片？", refs: [],
+    });
+    await workOnce(pool, mockResume);
+    assert.deepEqual((await job(unrelated.job_id)).result?.used_refs, [unrelated.record_ref]);
+
+    const download = await fetch(host + "/api/v1/exports/markdown?graph_id=" + graph.id);
+    assert.equal(download.status, 200);
+    assert.match(download.headers.get("content-type")!, /text\/markdown.*utf-8/i);
+    const markdown = await download.text();
+    for (const text of ["新学习目标", "这条新版笔记保留了出处", "这是之后的修订", "rfc1035", notes[0].id + " v1"]) {
+      assert.ok(markdown.includes(text), text);
+    }
+    assert.doesNotMatch(markdown, /未提交的私人草稿/);
+    const single = await (await fetch(host + "/api/v1/exports/markdown?graph_id=" + graph.id + "&node_id=" + first.node_id)).text();
+    assert.match(single, /这是之后的修订/);
+    assert.doesNotMatch(single, /这条新版笔记保留了出处/);
   });
 
   await t.test("an unsupported goal requests material and retries with the supplied versions", async () => {
@@ -238,5 +287,24 @@ test("configured goal service receives the frozen input and its result follows t
     return Response.json(output);
   });
   assert.equal(parseGoalPlan(goal, await provider(goal)).outcome, "ok");
+  assert.equal(fetchMock.mock.callCount(), 1);
+});
+
+test("configured Teacher answers against the supplied snapshot and unknown references are rejected", async (t) => {
+  const sample = fixture.textbook_flow;
+  const input: TeacherInput = {
+    focus: sample.initial_focus, focus_node: sample.nodes[0],
+    record: sample.records.find(({ kind }) => kind === "question")!, intent: "ask",
+  };
+  const url = "https://example.test/teacher";
+  const provider = createTeacherProvider({ TEACHER_PROVIDER_URL: url });
+  const fetchMock = t.mock.method(globalThis, "fetch", async (...[endpoint, init]: Parameters<typeof fetch>) => {
+    assert.equal(endpoint, url);
+    assert.ok(typeof init?.body === "string");
+    assert.deepEqual(JSON.parse(init.body), input);
+    return Response.json({ reply_md: "答复", used_refs: [{ kind: "record", id: input.record.id, revision: 2 }] });
+  });
+  const response = await provider(input);
+  assert.throws(() => parseTeacherAnswer(input, response), /任务范围之外/);
   assert.equal(fetchMock.mock.callCount(), 1);
 });

@@ -66,8 +66,11 @@ API 默认监听 `http://127.0.0.1:3000/api/v1`。本轮使用服务端配置的
 3. 用 `POST /suggestions/:id/decisions` 采纳或忽略候选。采纳才会创建学习节点，可以先采纳后续候选。进入节点后保存笔记，或通过 `PATCH /milestones/:id` 带 `base_revision` 更新阶段目标和已保存产出引用。
 4. 调用 `POST /graphs/:id/merges` 并提供精确版本的 `record_refs`，从 `target_node_id` 和 `new_title` 选择一种去向。任务完成后可用 `summary_ref` 回查摘录式汇总，或用 `node_ref` 浏览整理节点。当前焦点由用户另行切换。
 5. 在同一图上传短教材并提交 `add_textbook`。预览中会显示可复用的旧节点和新增学习要求，确认后补入正式教材路线。
+6. 在新路线发出与旧记录相关的问题。普通问答会从当前图查找相关的已保存学习记录，冻结命中的版本，再把值得引用的记录交给 Teacher。使用 `GET /exports/markdown?graph_id=...` 可下载 UTF-8 笔记和整理摘录，附 `node_id` 时只导出那个节点。
 
 本地目标联调使用仓库中的网络学习样例或用户上传的原件。缺少可匹配的资料时，任务会返回 `needs_source`，可上传后带新版本重试。也可配置 `GOAL_PROVIDER_URL` 和可选的 `GOAL_PROVIDER_AUTH_VALUE` 接专用 Teacher 服务。该服务接收 `request_id`、`goal` 和可引用的 `materials` 摘录，返回 `milestone, candidates, source_catalog`。新公开出处应由该服务核验并提供 HTTPS 地址、查阅时间、小节和原文摘录。后端核对候选使用的来源及版本在输入或返回的来源目录内，再以应用 ID 入库。
+
+普通问答可通过 `TEACHER_PROVIDER_URL` 和可选的 `TEACHER_PROVIDER_AUTH_VALUE` 配置 HTTPS 服务。它接收提问、焦点、显式引用的版本内容和当前图内按关键词匹配的旧记录，返回 `reply_md` 和 `used_refs`。后端只接受本次任务交付的精确引用，答复仍写回提问时的节点。默认 mock 的相关问答会带一条旧记录和出处，无关问答只保留本次问题和显式引用。完整的教学核查和掌握证据仍待接入。
 
 ## 限时学习
 
@@ -98,4 +101,4 @@ npm.cmd run test:goal
 
 B2 通过真实 HTTP 和 PostgreSQL 检查原件回查、缺节补件、非法工作流结果、PDF 页码和无文字层状态。回归还覆盖采纳前后的版本与记录、修订并发冲突，以及有无考查资料时分别生成 3 天清单和 7 天路线。
 
-目标入口回归从空图开始，涵盖后台准备、候选采纳与忽略、版本化里程碑、手动整理和原图补教材。另检查缺资料后补传、未登记引用和无效候选关系。
+目标入口回归从空图开始，涵盖后台准备、候选采纳与忽略、版本化里程碑、手动整理和原图补教材。回归同时检查相关与无关问答、迟到答复使用旧记录版本，以及整图和单节点的 Markdown 导出。

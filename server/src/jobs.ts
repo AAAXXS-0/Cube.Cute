@@ -14,6 +14,8 @@ import { completeTextbookPlan } from "./route-proposals.ts";
 import { createGoalInput, goalPlanJob, prepareGoal, publishGoal } from "./study-goals.ts";
 import { createMergeInput, publishMerge } from "./study-merge.ts";
 import type { MergeInput } from "./study-merge.ts";
+import { mockTeacher, parseTeacherAnswer } from "./teacher-provider.ts";
+import type { TeacherProvider } from "./teacher-provider.ts";
 import { createPlanInput, preparePlan } from "./textbook.ts";
 import type { PlanInput } from "./textbook.ts";
 import { mockTextbook, parseResumeResponse } from "./workflows.ts";
@@ -155,16 +157,11 @@ type JobResult =
   | { status: "succeeded"; kind: "merge" }
   | { status: "failed" | "needs_source"; error: object };
 
-async function buildResult(job: ClaimedJob, provider: ResumeProvider): Promise<JobResult> {
+async function buildResult(job: ClaimedJob, provider: ResumeProvider, teacherProvider: TeacherProvider): Promise<JobResult> {
   if (job.kind === "teacher_message") {
-    const { intent, record } = job.input as TeacherInput;
-    return {
-      status: "succeeded", kind: "answer",
-      body: intent === "check"
-        ? "（本地联调）已保存待核查版本，当前未给出教学评价。"
-        : "（本地联调）已按提问时的学习节点保存问题和引用。",
-      refs: [versionRef("record", record), ...record.refs],
-    };
+    const input = job.input as TeacherInput;
+    const output = parseTeacherAnswer(input, await teacherProvider(structuredClone(input)));
+    return { status: "succeeded", kind: "answer", body: output.reply_md, refs: output.used_refs };
   }
   const request = job.input as ResumeRequest;
   const output = parseResumeResponse(request, await provider(request));
@@ -288,6 +285,7 @@ async function finish(pool: Pool, job: ClaimedJob, output: JobResult): Promise<v
 export async function workOnce(
   pool: Pool, provider: ResumeProvider, textbookProvider = mockTextbook,
   goalProvider = mockGoal,
+  teacherProvider = mockTeacher,
 ): Promise<boolean> {
   const job = await claim(pool);
   if (!job) return false;
@@ -297,7 +295,7 @@ export async function workOnce(
       case "textbook_plan": result = await buildPlan(pool, job, textbookProvider); break;
       case "goal_prepare": result = await buildGoal(pool, job, goalProvider); break;
       case "manual_merge": result = { status: "succeeded", kind: "merge" }; break;
-      default: result = await buildResult(job, provider);
+      default: result = await buildResult(job, provider, teacherProvider);
     }
     await finish(pool, job, result);
   } catch (error) {
@@ -313,10 +311,11 @@ export async function runWorker(
   pool: Pool, provider: ResumeProvider, signal: AbortSignal, report: (error: unknown) => void,
   textbookProvider = mockTextbook,
   goalProvider = mockGoal,
+  teacherProvider = mockTeacher,
 ): Promise<void> {
   while (!signal.aborted) {
     try {
-      if (await workOnce(pool, provider, textbookProvider, goalProvider)) continue;
+      if (await workOnce(pool, provider, textbookProvider, goalProvider, teacherProvider)) continue;
     } catch (error) {
       report(error);
     }

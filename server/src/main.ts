@@ -2,6 +2,7 @@ import { buildApp } from "./app.ts";
 import { database } from "./db.ts";
 import { createGoalProvider } from "./goal-provider.ts";
 import { runWorker } from "./jobs.ts";
+import { createTeacherProvider } from "./teacher-provider.ts";
 import { createResumeProvider, createTextbookProvider } from "./workflows.ts";
 
 const host = process.env.HOST ?? "127.0.0.1";
@@ -14,6 +15,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invali
 const provider = createResumeProvider(process.env);
 const textbookProvider = createTextbookProvider(process.env);
 const goalProvider = createGoalProvider(process.env);
+const teacherProvider = createTeacherProvider(process.env);
 const pool = database();
 const learner = process.env.DEV_LEARNER_ID ?? "demo";
 const app = buildApp(pool, learner, true);
@@ -34,9 +36,11 @@ try {
   app.log.info({
     workflowMode, textbookMode: process.env.TEXTBOOK_WORKFLOW_MODE ?? workflowMode,
     goalMode: process.env.GOAL_PROVIDER_URL ? "configured" : "mock",
+    teacherMode: process.env.TEACHER_PROVIDER_URL ? "configured" : "mock",
   }, "Study API ready");
   worker = runWorker(
-    pool, provider, stop.signal, (error) => app.log.error(error, "Job worker error"), textbookProvider, goalProvider,
+    pool, provider, stop.signal, (error) => app.log.error(error, "Job worker error"),
+    textbookProvider, goalProvider, teacherProvider,
   );
   process.once("SIGINT", () => { void app.close(); });
   process.once("SIGTERM", () => { void app.close(); });

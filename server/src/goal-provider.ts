@@ -4,6 +4,7 @@ import { fixture } from "./fixtures.ts";
 import { ApiError, canonicalJson } from "./model.ts";
 import type { GoalRequest } from "./model.ts";
 import { lessonPreparation, sourceRef } from "./plan-validation.ts";
+import { jsonTeachingProvider } from "./teaching-http.ts";
 
 const identifier = z.string().min(1).max(200);
 const text = z.string().max(40_000).regex(/\S/);
@@ -147,25 +148,5 @@ export const mockGoal: GoalProvider = async (request) => {
 export function createGoalProvider(env: NodeJS.ProcessEnv): GoalProvider {
   const endpoint = env.GOAL_PROVIDER_URL;
   if (!endpoint) return mockGoal;
-  if (new URL(endpoint).protocol !== "https:") throw new Error("GOAL_PROVIDER_URL must use HTTPS");
-  const auth = env.GOAL_PROVIDER_AUTH_VALUE;
-  return async (request) => {
-    const signal = AbortSignal.timeout(30_000);
-    try {
-      const response = await fetch(endpoint, {
-        method: "POST",
-        signal,
-        redirect: "error",
-        headers: { "content-type": "application/json", ...(auth ? { authorization: auth } : {}) },
-        body: JSON.stringify(request),
-      });
-      if (!response.ok) throw new ApiError(502, "WORKFLOW_UNAVAILABLE", "目标教学服务不可用");
-      return await response.json();
-    } catch (error) {
-      if (signal.aborted) throw new ApiError(504, "WORKFLOW_TIMEOUT", "目标准备超时，可以重试");
-      if (error instanceof ApiError) throw error;
-      if (error instanceof SyntaxError) throw new ApiError(502, "GOAL_PLAN_INVALID", "目标教学服务返回了无效 JSON");
-      throw new ApiError(502, "WORKFLOW_UNAVAILABLE", "无法连接目标教学服务");
-    }
-  };
+  return jsonTeachingProvider<GoalRequest>(endpoint, env.GOAL_PROVIDER_AUTH_VALUE, "目标教学", "GOAL_PLAN_INVALID");
 }

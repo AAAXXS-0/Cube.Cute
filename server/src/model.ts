@@ -188,6 +188,8 @@ export interface TeacherInput {
   focus_node: StudyNode;
   record: StudyRecord;
   intent: string;
+  context_records?: StudyRecord[];
+  reference_materials?: { ref: Ref; document: Versioned }[];
 }
 
 export interface GoalRequest {
