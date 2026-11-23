@@ -1,0 +1,64 @@
+import { readFile } from "node:fs/promises";
+import type { Pool } from "pg";
+import { pathToFileURL } from "node:url";
+import { database, getFocus, putVersion, transaction } from "./db.ts";
+import { fixture, miniTextbook } from "./fixtures.ts";
+
+export async function migrate(pool: Pool): Promise<void> {
+  const version = "001-b1";
+  const sql = await readFile(new URL("../migrations/001-b1.sql", import.meta.url), "utf8");
+  await transaction(pool, async (client) => {
+    await client.query("SELECT pg_advisory_xact_lock(1721001)");
+    await client.query("CREATE TABLE IF NOT EXISTS schema_migrations (version text PRIMARY KEY)");
+    const applied = await client.query("SELECT 1 FROM schema_migrations WHERE version = $1", [version]);
+    if (applied.rowCount) return;
+    await client.query(sql);
+    await client.query("INSERT INTO schema_migrations VALUES ($1)", [version]);
+  });
+}
+
+export async function seed(pool: Pool, learner: string): Promise<void> {
+  const { graph, nodes, routes, initial_focus: focus } = fixture.textbook_flow;
+  await transaction(pool, async (client) => {
+    await client.query("INSERT INTO learners VALUES ($1) ON CONFLICT DO NOTHING", [learner]);
+    const existingFocus = await getFocus(client, learner, true);
+    await client.query("INSERT INTO graphs VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", [learner, graph.id, graph]);
+    for (const source of fixture.sources) {
+      const document = source.id === "src_mini_book" ? { ...source, content_md: miniTextbook } : source;
+      await putVersion(client, learner, graph.id, "source", document, null, true);
+    }
+    // The question, branch, branch record and resumed answer are created by the B1 API.
+    for (const node of nodes.filter((entry) => entry.kind !== "branch")) {
+      await putVersion(client, learner, graph.id, "node", node, null, true);
+    }
+    for (const route of routes) {
+      await putVersion(client, learner, graph.id, "route", route, null, true);
+    }
+    if (existingFocus === null) {
+      await client.query("UPDATE learner_focus SET focus = $2 WHERE learner_id = $1", [learner, focus]);
+      await client.query(
+        `INSERT INTO node_checkpoints (learner_id, graph_id, node_id, checkpoint)
+         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+        [learner, graph.id, focus.node_id, focus.checkpoint],
+      );
+    }
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const action = process.argv[2];
+  const pool = database();
+  try {
+    if (action === "migrate") {
+      await migrate(pool);
+      console.log("B1 migrations applied");
+    } else if (action === "seed") {
+      await seed(pool, process.env.DEV_LEARNER_ID ?? "demo");
+      console.log("B1 demo seeded");
+    } else {
+      throw new Error("Expected migrate or seed");
+    }
+  } finally {
+    await pool.end();
+  }
+}

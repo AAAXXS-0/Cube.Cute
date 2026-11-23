@@ -1,0 +1,23 @@
+{
+  "name": "cube-cute-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=24"},
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env src/main.ts",
+    "db:migrate": "node --env-file-if-exists=.env src/setup.ts migrate",
+    "db:seed": "node --env-file-if-exists=.env src/setup.ts seed",
+    "typecheck": "tsc --noEmit",
+    "test:b1": "node --env-file-if-exists=.env --test test/b1.test.ts"
+  },
+  "dependencies": {
+    "fastify": "^5.12.8",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.15.0",
+    "typescript": "^5.9.3"
+  }
+}

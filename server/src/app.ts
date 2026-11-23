@@ -1,0 +1,255 @@
+import { createHash } from "node:crypto";
+import Fastify from "fastify";
+import type { FastifyRequest } from "fastify";
+import type { Pool, PoolClient } from "pg";
+import { checkedFocus, readRef, transaction } from "./db.ts";
+import { getJob, retryJob } from "./jobs.ts";
+import {
+  askTeacher, learnerRecordKinds, nodeHistory, openBranch, returnFromBranch,
+  saveCheckpoint, saveRecord, setCompletion, startFocus, workspace,
+} from "./learning.ts";
+import type { RecordInput } from "./learning.ts";
+import { ApiError, canonicalJson } from "./model.ts";
+import type { Checkpoint, Focus, Locator, Ref, RefKind } from "./model.ts";
+
+const prefix = "/api/v1";
+const id = { type: "string", minLength: 1, maxLength: 200 };
+const revision = { type: "integer", minimum: 1, maximum: 2147483647 };
+const offset = { type: "integer", minimum: 0, maximum: 2147483647 };
+const markdown = { type: "string", maxLength: 100_000 };
+const nonEmptyMarkdown = { ...markdown, pattern: "\\S" };
+const recordKind = { type: "string", enum: learnerRecordKinds };
+const refKind = { type: "string", enum: ["node", "record", "route", "source", "exam_item"] };
+
+function object(properties: Record<string, unknown>, required: string[] = Object.keys(properties)) {
+  return { type: "object", additionalProperties: false, properties, required };
+}
+
+const locatorFields = {
+  section: id, page: revision, label: id, line_start: revision, line_end: revision,
+  quote: nonEmptyMarkdown, start: offset, end: offset, activity_id: id,
+};
+const ref = object({ kind: refKind, id, revision, locator: object(locatorFields, []) }, ["kind", "id", "revision"]);
+const refs = { type: "array", maxItems: 50, items: ref };
+const checkpoint = {
+  ...object({ section_id: id, record_ref: ref }, []),
+  additionalProperties: true,
+};
+const focusRevision = { expected_focus_revision: revision };
+const recordFields = {
+  ...focusRevision, kind: recordKind, body_md: markdown, refs,
+  action: { type: "string", enum: ["save_draft", "save", "finish_expression"] },
+};
+
+const textRevision = { type: "string", pattern: "^[1-9][0-9]{0,9}$" };
+const textOffset = { type: "string", pattern: "^(0|[1-9][0-9]{0,9})$" };
+const queryLocatorFields = {
+  ...locatorFields, page: textRevision, line_start: textRevision, line_end: textRevision,
+  start: textOffset, end: textOffset,
+};
+const refQuery = object(
+  { ...queryLocatorFields, kind: refKind, id, revision: textRevision }, ["kind", "id", "revision"],
+);
+
+interface FocusInput {
+  expected_focus_revision: number;
+}
+
+interface RefQuery {
+  kind: RefKind;
+  id: string;
+  revision: string;
+  section?: string;
+  page?: string;
+  label?: string;
+  line_start?: string;
+  line_end?: string;
+  quote?: string;
+  start?: string;
+  end?: string;
+  activity_id?: string;
+}
+
+function integer(text: string): number {
+  const value = Number(text);
+  if (value > revision.maximum) throw new ApiError(422, "INVALID_INPUT", "整数超出允许范围");
+  return value;
+}
+
+function queryRef(query: RefQuery): Ref {
+  const { kind, id: refId, revision: version, page, line_start, line_end, start, end, ...textLocator } = query;
+  const locator: Locator = { ...textLocator };
+  if (page !== undefined) locator.page = integer(page);
+  if (line_start !== undefined) locator.line_start = integer(line_start);
+  if (line_end !== undefined) locator.line_end = integer(line_end);
+  if (start !== undefined) locator.start = integer(start);
+  if (end !== undefined) locator.end = integer(end);
+  return { kind, id: refId, revision: integer(version), locator };
+}
+
+async function idempotent<T>(
+  pool: Pool, learner: string, request: FastifyRequest, run: (client: PoolClient) => Promise<T>,
+): Promise<T> {
+  const key = request.headers["idempotency-key"];
+  if (typeof key !== "string" || !/^[!-~]{1,200}$/.test(key) || key.includes(",")) {
+    throw new ApiError(422, "INVALID_INPUT", "写操作需要有效的 Idempotency-Key");
+  }
+  const operation = request.method + " " + request.routeOptions.url;
+  const fingerprint = createHash("sha256")
+    .update(canonicalJson({ params: request.params, body: request.body })).digest("hex");
+  return transaction(pool, async (client) => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      canonicalJson([learner, operation, key]),
+    ]);
+    const { rows } = await client.query<{ fingerprint: string; response: T }>(
+      "SELECT fingerprint, response FROM idempotent_requests WHERE learner_id = $1 AND operation = $2 AND request_key = $3",
+      [learner, operation, key],
+    );
+    if (rows[0]) {
+      if (rows[0].fingerprint !== fingerprint) {
+        throw new ApiError(409, "IDEMPOTENCY_CONFLICT", "该请求键已用于不同的请求");
+      }
+      return rows[0].response;
+    }
+    const response = await run(client);
+    await client.query(
+      "INSERT INTO idempotent_requests (learner_id, operation, request_key, fingerprint, response) VALUES ($1, $2, $3, $4, $5)",
+      [learner, operation, key, fingerprint, response],
+    );
+    // Normalize timestamps consistently for first responses and JSONB replays.
+    return JSON.parse(JSON.stringify(response)) as T;
+  });
+}
+
+export function buildApp(pool: Pool, learner: string, logger = false) {
+  const app = Fastify({ logger, ajv: { customOptions: { coerceTypes: false, removeAdditional: false } } });
+  const read = <T>(handler: (client: PoolClient) => Promise<T>) => transaction(pool, handler, true);
+  const write = <T>(request: FastifyRequest, handler: (client: PoolClient) => Promise<T>) =>
+    idempotent(pool, learner, request, handler);
+  const writeAtFocus = <T>(
+    request: FastifyRequest & { body: { expected_focus_revision: number | null } },
+    handler: (client: PoolClient, focus: Focus | null) => Promise<T>,
+  ) => write(request, async (client) => {
+    const focus = await checkedFocus(client, learner, request.body.expected_focus_revision);
+    return handler(client, focus);
+  });
+  const nodeParam = { params: object({ id }) };
+
+  app.setErrorHandler((error, request, reply) => {
+    if (error instanceof ApiError) {
+      void reply.code(error.status).send({ error: { code: error.code, message: error.message, details: error.details } });
+    } else if (typeof error === "object" && error && "statusCode" in error &&
+      typeof error.statusCode === "number" && error.statusCode < 500) {
+      const validation = "validation" in error;
+      void reply.code(validation ? 422 : error.statusCode).send({
+        error: { code: "INVALID_INPUT", message: "请求格式不符合接口要求", details: {} },
+      });
+    } else {
+      request.log.error(error);
+      void reply.code(500).send({ error: { code: "INTERNAL_ERROR", message: "服务暂时无法处理请求", details: {} } });
+    }
+  });
+  app.setNotFoundHandler((_request, reply) => {
+    void reply.code(404).send({ error: { code: "NOT_FOUND", message: "接口不存在", details: {} } });
+  });
+
+  app.get<{ Querystring: { graph_id?: string; node_id?: string } }>(prefix + "/workspace", {
+    schema: { querystring: object({ graph_id: id, node_id: id }, []) },
+  }, async (request) => ({
+    data: await read((client) => workspace(client, learner, request.query.graph_id, request.query.node_id)),
+  }));
+
+  app.get<{ Querystring: RefQuery }>(prefix + "/refs", {
+    schema: { querystring: refQuery },
+  }, async (request) => ({
+    data: await read((client) => readRef(client, learner, queryRef(request.query))),
+  }));
+
+  app.post<{ Body: { node_id: string; expected_focus_revision: number | null; checkpoint?: Checkpoint } }>(
+    prefix + "/focus/start", {
+      schema: { body: object({
+        node_id: id, expected_focus_revision: { anyOf: [revision, { type: "null" }] }, checkpoint,
+      }, ["node_id", "expected_focus_revision"]) },
+    }, async (request) => ({
+      data: await writeAtFocus(request, (client, current) =>
+        startFocus(client, learner, current, request.body.node_id, request.body.checkpoint)),
+    }),
+  );
+
+  app.patch<{ Body: FocusInput & { checkpoint: Checkpoint } }>(prefix + "/focus/checkpoint", {
+    schema: { body: object({ ...focusRevision, checkpoint }) },
+  }, async (request) => ({
+    data: await writeAtFocus(request, (client, current) =>
+      saveCheckpoint(client, learner, current, request.body.checkpoint)),
+  }));
+
+  app.post<{ Body: FocusInput & { message_md: string; refs: Ref[]; intent?: string } }>(prefix + "/teacher/messages", {
+    schema: { body: object({
+      ...focusRevision, message_md: nonEmptyMarkdown, refs,
+      intent: { type: "string", enum: ["ask", "check", "practice", "suggest_next"] },
+    }, ["expected_focus_revision", "message_md", "refs"]) },
+  }, async (request, reply) => {
+    const { message_md, refs: requestRefs, intent = "ask" } = request.body;
+    const data = await writeAtFocus(request, (client, current) =>
+      askTeacher(client, learner, current, message_md, requestRefs, intent));
+    return reply.code(202).send({ data });
+  });
+
+  app.post<{ Body: FocusInput & { title: string; question_md: string; origin_refs: Ref[]; checkpoint: Checkpoint } }>(
+    prefix + "/branches", { schema: { body: object({
+      ...focusRevision, title: { ...id, pattern: "\\S" }, question_md: nonEmptyMarkdown, origin_refs: refs, checkpoint,
+    }) } }, async (request, reply) => {
+      const data = await writeAtFocus(request, (client, current) =>
+        openBranch(client, learner, current, request.body));
+      return reply.code(201).send({ data });
+    },
+  );
+
+  app.post<{ Params: { id: string }; Body: FocusInput }>(prefix + "/branches/:id/return", {
+    schema: { ...nodeParam, body: object(focusRevision) },
+  }, async (request, reply) => {
+    const data = await writeAtFocus(request, (client, current) =>
+      returnFromBranch(client, learner, current, request.params.id));
+    return reply.code(202).send({ data });
+  });
+
+  app.post<{ Params: { id: string }; Body: RecordInput }>(prefix + "/nodes/:id/records", {
+    schema: { ...nodeParam, body: object(recordFields) },
+  }, async (request, reply) => {
+    const data = await writeAtFocus(request, (client, current) =>
+      saveRecord(client, learner, current, request.body, { nodeId: request.params.id }));
+    return reply.code(201).send({ data });
+  });
+
+  app.patch<{ Params: { id: string }; Body: RecordInput & { base_revision: number } }>(prefix + "/records/:id", {
+    schema: { ...nodeParam, body: object({ ...recordFields, base_revision: revision }) },
+  }, async (request) => ({
+    data: await writeAtFocus(request, (client, current) =>
+      saveRecord(client, learner, current, request.body, {
+        recordId: request.params.id, baseRevision: request.body.base_revision,
+      })),
+  }));
+
+  app.get<{ Params: { id: string }; Querystring: { cursor?: string } }>(prefix + "/nodes/:id/records", {
+    schema: { ...nodeParam, querystring: object({ cursor: id }, []) },
+  }, async (request) => ({
+    data: await read((client) => nodeHistory(client, learner, request.params.id, request.query.cursor)),
+  }));
+
+  app.put<{ Params: { id: string }; Body: { completed: boolean } }>(prefix + "/nodes/:id/completion", {
+    schema: { ...nodeParam, body: object({ completed: { type: "boolean" } }) },
+  }, async (request) => ({
+    data: await write(request, (client) => setCompletion(client, learner, request.params.id, request.body.completed)),
+  }));
+
+  app.get<{ Params: { id: string } }>(prefix + "/jobs/:id", { schema: nodeParam }, async (request) => ({
+    data: await read((client) => getJob(client, learner, request.params.id)),
+  }));
+
+  app.post<{ Params: { id: string } }>(prefix + "/jobs/:id/retry", { schema: nodeParam }, async (request, reply) => {
+    const data = await write(request, (client) => retryJob(client, learner, request.params.id));
+    return reply.code(202).send({ data });
+  });
+
+  return app;
+}

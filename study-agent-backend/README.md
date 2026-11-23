@@ -4,6 +4,8 @@
 
 第一份可交付结果是实现可持久化的节点、焦点、支线返回与指定版本读取，再用同一份样例接入 mock teacher。
 
+B1 的本地启动、迁移、样例和验收命令见 [server/](../server/README.md)。
+
 ## 从这里开工
 
 1. 读 [AGENTS](AGENTS.md) 和[共同起步](docs/development/00-start.md)。

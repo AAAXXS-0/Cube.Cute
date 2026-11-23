@@ -1,0 +1,314 @@
+import { randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
+import { checkCheckpoint, checkRefs, getFocus, getVersion, putVersion, readRef, requireNode } from "./db.ts";
+import { ApiError, canonicalJson, versionRef } from "./model.ts";
+import type { Checkpoint, Focus, Ref, ResumeRequest, StudyNode, StudyRecord, StudyRoute, TeacherInput } from "./model.ts";
+import { enqueue, publicJobColumns } from "./jobs.ts";
+
+export const learnerRecordKinds = ["note", "explanation", "exercise"] as const;
+
+function requireCurrent(current: Focus | null, nodeId?: string): Focus {
+  if (!current || (nodeId !== undefined && current.node_id !== nodeId)) {
+    throw new ApiError(409, "FOCUS_CHANGED", "请在当前学习节点提交", { focus: current });
+  }
+  return current;
+}
+
+async function storedCheckpoint(client: PoolClient, learner: string, nodeId: string): Promise<Checkpoint> {
+  const { rows } = await client.query<{ checkpoint: Checkpoint }>(
+    "SELECT checkpoint FROM node_checkpoints WHERE learner_id = $1 AND node_id = $2",
+    [learner, nodeId],
+  );
+  return rows[0]?.checkpoint ?? { section_id: "start" };
+}
+
+async function writeFocus(client: PoolClient, learner: string, focus: Focus): Promise<void> {
+  await client.query("UPDATE learner_focus SET focus = $2 WHERE learner_id = $1", [learner, focus]);
+  await client.query(
+    `INSERT INTO node_checkpoints (learner_id, graph_id, node_id, checkpoint)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (learner_id, node_id) DO UPDATE SET checkpoint = excluded.checkpoint`,
+    [learner, focus.graph_id, focus.node_id, focus.checkpoint],
+  );
+}
+
+export async function startFocus(
+  client: PoolClient, learner: string, current: Focus | null, nodeId: string, checkpoint?: Checkpoint,
+) {
+  const node = await requireNode(client, learner, nodeId);
+  const position = checkpoint ?? await storedCheckpoint(client, learner, nodeId);
+  await checkCheckpoint(client, learner, nodeId, position);
+  const changed = current?.node_id !== node.id;
+  const focus: Focus = {
+    graph_id: node.graph_id,
+    node_id: node.id,
+    revision: (current?.revision ?? 0) + Number(changed),
+    checkpoint: position,
+    lock: null,
+  };
+  await writeFocus(client, learner, focus);
+  return { focus, node_ref: versionRef("node", node) };
+}
+
+export async function saveCheckpoint(
+  client: PoolClient, learner: string, current: Focus | null, checkpoint: Checkpoint,
+) {
+  const focus = { ...requireCurrent(current), checkpoint };
+  await checkCheckpoint(client, learner, focus.node_id, checkpoint);
+  await writeFocus(client, learner, focus);
+  return { focus };
+}
+
+export interface RecordInput {
+  kind: typeof learnerRecordKinds[number];
+  body_md: string;
+  refs: Ref[];
+  action: "save_draft" | "save" | "finish_expression";
+  expected_focus_revision: number;
+}
+
+function newRecord(focus: Focus, kind: string, body: string, refs: Ref[]): StudyRecord {
+  return {
+    id: randomUUID(),
+    revision: 1,
+    graph_id: focus.graph_id,
+    node_id: focus.node_id,
+    kind,
+    body_md: body,
+    refs,
+    created_at: new Date().toISOString(),
+  };
+}
+
+export async function saveRecord(
+  client: PoolClient, learner: string, current: Focus | null, input: RecordInput,
+  target: { nodeId: string } | { recordId: string; baseRevision: number },
+) {
+  const focus = requireCurrent(current, "nodeId" in target ? target.nodeId : undefined);
+  await checkRefs(client, learner, input.refs);
+  let record = newRecord(focus, input.kind, input.body_md, input.refs);
+  if ("recordId" in target) {
+    const previous = await getVersion<StudyRecord>(client, learner, "record", target.recordId);
+    if (!previous || !learnerRecordKinds.some((kind) => kind === previous.kind)) {
+      throw new ApiError(404, "REF_UNAVAILABLE", "找不到可编辑的学习记录");
+    }
+    requireCurrent(focus, previous.node_id);
+    if (previous.revision !== target.baseRevision) {
+      throw new ApiError(409, "REVISION_CONFLICT", "记录已经有更新的版本", {
+        record_ref: versionRef("record", previous),
+      });
+    }
+    record = { ...record, id: previous.id, revision: previous.revision + 1 };
+  }
+  if (input.action === "save_draft") record.state = "draft";
+  await putVersion(client, learner, focus.graph_id, "record", record, focus.node_id);
+  const recordRef = versionRef("record", record);
+  if (input.action !== "finish_expression") return { record_ref: recordRef };
+
+  const node = await requireNode(client, learner, focus.node_id);
+  const jobId = await enqueue(client, learner, "teacher_message", focus, {
+    focus, focus_node: node, record, intent: "check",
+  });
+  return { record_ref: recordRef, job_id: jobId };
+}
+
+export async function askTeacher(
+  client: PoolClient, learner: string, current: Focus | null, body: string, refs: Ref[], intent: string,
+) {
+  const focus = requireCurrent(current);
+  const node = await requireNode(client, learner, focus.node_id);
+  await checkRefs(client, learner, refs);
+  const question = newRecord(focus, "question", body, refs);
+  await putVersion(client, learner, focus.graph_id, "record", question, focus.node_id);
+  const input: TeacherInput = { focus, focus_node: node, record: question, intent };
+  const jobId = await enqueue(client, learner, "teacher_message", focus, input);
+  return { record_ref: versionRef("record", question), job_id: jobId };
+}
+
+export async function openBranch(
+  client: PoolClient, learner: string, current: Focus | null,
+  body: { title: string; question_md: string; origin_refs: Ref[]; checkpoint: Checkpoint },
+) {
+  const origin = requireCurrent(current);
+  const originNode = await requireNode(client, learner, origin.node_id);
+  await checkRefs(client, learner, body.origin_refs);
+  await checkCheckpoint(client, learner, origin.node_id, body.checkpoint);
+  let question: StudyRecord | undefined;
+  for (const ref of body.origin_refs.filter((entry) => entry.kind === "record")) {
+    const candidate = await readRef(client, learner, ref) as StudyRecord;
+    if (candidate.node_id === origin.node_id && candidate.kind === "question" &&
+      candidate.body_md === body.question_md) {
+      question = candidate;
+      break;
+    }
+  }
+  if (!question) {
+    question = newRecord(origin, "question", body.question_md, body.origin_refs);
+    await putVersion(client, learner, origin.graph_id, "record", question, origin.node_id);
+  }
+  const branch: StudyNode = {
+    id: randomUUID(),
+    graph_id: origin.graph_id,
+    revision: 1,
+    kind: "branch",
+    title: body.title,
+    objectives: [{ id: randomUUID(), text: body.question_md }],
+    reading: null,
+    activities: [],
+    source_refs: [],
+    origin_node_ref: versionRef("node", originNode),
+    origin_refs: body.origin_refs,
+    origin_checkpoint: body.checkpoint,
+    origin_question_ref: versionRef("record", question),
+  };
+  await putVersion(client, learner, origin.graph_id, "node", branch);
+  const focus: Focus = {
+    ...origin,
+    node_id: branch.id,
+    revision: origin.revision + 1,
+    checkpoint: { section_id: "start" },
+  };
+  await writeFocus(client, learner, { ...origin, checkpoint: body.checkpoint });
+  await writeFocus(client, learner, focus);
+  const { origin_question_ref: _, ...publicBranch } = branch;
+  return { branch: publicBranch, focus };
+}
+
+export async function returnFromBranch(client: PoolClient, learner: string, current: Focus | null, branchId: string) {
+  const branchFocus = requireCurrent(current, branchId);
+  const branch = await requireNode(client, learner, branchId);
+  if (branch.kind !== "branch" || !branch.origin_node_ref || !branch.origin_checkpoint || !branch.origin_question_ref) {
+    throw new ApiError(422, "INVALID_INPUT", "该节点没有可返回的支线起点");
+  }
+  const origin = await readRef(client, learner, branch.origin_node_ref) as StudyNode;
+  const question = await readRef(client, learner, branch.origin_question_ref) as StudyRecord;
+  const { rows } = await client.query<{ document: StudyRecord }>(
+    `SELECT document FROM (
+       SELECT DISTINCT ON (id) document, id FROM object_revisions
+       WHERE learner_id = $1 AND kind = 'record' AND node_id = $2
+         AND document->>'state' IS DISTINCT FROM 'draft' AND document->>'kind' = ANY($3::text[])
+       ORDER BY id, revision DESC
+     ) saved ORDER BY (document->>'created_at')::timestamptz DESC, id DESC LIMIT 10`,
+    [learner, branchId, learnerRecordKinds],
+  );
+  const records = rows.map(({ document }) => document);
+  const focus: Focus = {
+    graph_id: origin.graph_id,
+    node_id: origin.id,
+    revision: branchFocus.revision + 1,
+    checkpoint: branch.origin_checkpoint,
+    lock: null,
+  };
+  const allowed = [
+    versionRef("record", question), ...records.map((record) => versionRef("record", record)),
+    ...origin.source_refs, ...question.refs, ...records.flatMap((record) => record.refs),
+  ];
+  const refs = [...new Map(allowed.map((ref) => [canonicalJson(ref), ref])).values()];
+  const request: ResumeRequest = {
+    schema_version: "1.0",
+    workflow: "resume_branch",
+    request_id: randomUUID(),
+    input: { focus, focus_node: origin, origin_question: question, branch_records: records, allowed_refs: refs },
+  };
+  await writeFocus(client, learner, focus);
+  const jobId = await enqueue(client, learner, "resume_branch", focus, request);
+  const eventId = randomUUID();
+  await client.query(
+    `INSERT INTO branch_returns (id, learner_id, graph_id, branch_id, restored_focus, job_id)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [eventId, learner, focus.graph_id, branchId, focus, jobId],
+  );
+  return { focus, return_event_id: eventId, job_id: jobId };
+}
+
+async function graphProgress(client: PoolClient, learner: string, graphId: string) {
+  const { rows: routeRows } = await client.query<{ document: StudyRoute }>(
+    `SELECT DISTINCT ON (id) document FROM object_revisions
+     WHERE learner_id = $1 AND graph_id = $2 AND kind = 'route' ORDER BY id, revision DESC`,
+    [learner, graphId],
+  );
+  const { rows: completions } = await client.query<{ node_id: string; marked_at: Date }>(
+    "SELECT node_id, marked_at FROM node_completions WHERE learner_id = $1 AND graph_id = $2 ORDER BY node_id",
+    [learner, graphId],
+  );
+  const routes = routeRows.map(({ document }) => document);
+  const marked = new Set(completions.map(({ node_id }) => node_id));
+  const route_progress = routes.map((route) => ({
+    route_id: route.id,
+    completed_count: route.counted_node_ids.filter((id) => marked.has(id)).length,
+    counted_count: route.counted_node_ids.length,
+  }));
+  return { routes, completions, route_progress };
+}
+
+export async function workspace(client: PoolClient, learner: string, graphId?: string, nodeId?: string) {
+  const focus = await getFocus(client, learner);
+  const node = nodeId ? await requireNode(client, learner, nodeId) : undefined;
+  const selectedGraph = graphId ?? node?.graph_id ?? focus?.graph_id;
+  const { rows } = await client.query<{ id: string; document: object }>(
+    "SELECT id, document FROM graphs WHERE learner_id = $1 ORDER BY id",
+    [learner],
+  );
+  const graph = rows.find(({ id }) => id === selectedGraph)?.document;
+  if ((selectedGraph && !graph) || (node && node.graph_id !== selectedGraph)) {
+    throw new ApiError(404, "REF_UNAVAILABLE", "找不到该学习图或节点");
+  }
+  const selectedNode = node ?? (focus && focus.graph_id === selectedGraph
+    ? await requireNode(client, learner, focus.node_id)
+    : undefined);
+  const progress = selectedGraph
+    ? await graphProgress(client, learner, selectedGraph)
+    : { routes: [], completions: [], route_progress: [] };
+  const { rows: jobs } = await client.query(
+    `SELECT ${publicJobColumns} FROM jobs
+     WHERE learner_id = $1 AND ($2::text IS NULL OR graph_id = $2)
+     ORDER BY created_at DESC, id DESC LIMIT 20`,
+    [learner, selectedGraph ?? null],
+  );
+  return {
+    focus, graphs: rows.map(({ document }) => document), graph, node: selectedNode,
+    ...progress, jobs, candidates: [], milestones: [],
+  };
+}
+
+export async function setCompletion(client: PoolClient, learner: string, nodeId: string, completed: boolean) {
+  const node = await requireNode(client, learner, nodeId);
+  const graphId = node.graph_id;
+  if (completed) {
+    await client.query(
+      `INSERT INTO node_completions (learner_id, graph_id, node_id) VALUES ($1, $2, $3)
+       ON CONFLICT DO NOTHING`,
+      [learner, graphId, nodeId],
+    );
+  } else {
+    await client.query("DELETE FROM node_completions WHERE learner_id = $1 AND node_id = $2", [learner, nodeId]);
+  }
+  const { completions, route_progress } = await graphProgress(client, learner, graphId);
+  return {
+    completion: completions.find((entry) => entry.node_id === nodeId) ?? null,
+    route_progress,
+  };
+}
+
+export async function nodeHistory(client: PoolClient, learner: string, nodeId: string, cursor?: string) {
+  await requireNode(client, learner, nodeId);
+  const pageSize = 50;
+  const { rows } = await client.query<{ id: string; document: StudyRecord }>(
+    `SELECT DISTINCT ON (id) id, document FROM object_revisions
+     WHERE learner_id = $1 AND node_id = $2 AND kind = 'record' AND ($3::text IS NULL OR id > $3)
+     ORDER BY id, revision DESC LIMIT $4`,
+    [learner, nodeId, cursor ?? null, pageSize + 1],
+  );
+  const page = rows.slice(0, pageSize);
+  const { rows: returnEvents } = await client.query(
+    `SELECT id, branch_id, restored_focus, job_id, returned_at FROM branch_returns
+     WHERE learner_id = $1 AND (branch_id = $2 OR restored_focus->>'node_id' = $2)
+     ORDER BY returned_at DESC, id DESC LIMIT 50`,
+    [learner, nodeId],
+  );
+  return {
+    records: page.map(({ document }) => document),
+    next_cursor: rows.length > pageSize ? page.at(-1)?.id : null,
+    return_events: returnEvents,
+  };
+}
