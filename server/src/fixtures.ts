@@ -1,16 +1,23 @@
 import { readFile } from "node:fs/promises";
-import type { Focus, ResumeRequest, Source, StudyNode, StudyRecord, StudyRoute } from "./model.ts";
+import type { Focus, ResumeRequest, Source, StudyGraph, StudyNode, StudyRecord, StudyRoute } from "./model.ts";
 import type { TextbookPlan } from "./plan-validation.ts";
 
 interface Sample {
   sources: Source[];
   textbook_flow: {
-    graph: { id: string };
+    graph: StudyGraph;
     nodes: StudyNode[];
     routes: StudyRoute[];
     initial_focus: Focus;
     records: StudyRecord[];
     api: { method: string; path: string; expected_status: number; body?: object; headers?: Record<string, string> }[];
+  };
+  goal_flow: {
+    graph: StudyGraph;
+    adopted_nodes: StudyNode[];
+    sample_records: StudyRecord[];
+    completion_after_learning: { node_id: string; marked_at: string };
+    add_textbook: { expected: { result: TextbookPlan } };
   };
   workflows: {
     resume_branch: ResumeFixture & { alternate: ResumeFixture };

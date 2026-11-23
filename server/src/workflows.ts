@@ -2,6 +2,7 @@ import { fixture, miniTextbook } from "./fixtures.ts";
 import { textSections } from "./materials.ts";
 import { ApiError, canonicalJson, hasText, isObject, versionRef } from "./model.ts";
 import type { Ref, ResumeRequest, ResumeResponse, TextbookRequest } from "./model.ts";
+import { sameObjectives } from "./plan-validation.ts";
 import type { TextbookPlan } from "./plan-validation.ts";
 
 export type ResumeProvider = (request: ResumeRequest) => Promise<unknown>;
@@ -143,6 +144,36 @@ function localPlan(request: TextbookRequest): TextbookPlan {
       const title = sample.request.input.sections.find((entry) => entry.section_id === coverage.section_id)!.title;
       coverage.section_id = byTitle.get(title)!.section_id;
       coverage.source_refs = sourceRefs(coverage.source_refs);
+    }
+    const existing = request.input.existing_nodes;
+    const claimed = new Set<string>();
+    for (const draft of plan.nodes) {
+      const choice = existing.find((entry) => !claimed.has(entry.node_ref.id) &&
+        sameObjectives(entry.objectives, draft.objectives));
+      if (choice) {
+        claimed.add(choice.node_ref.id);
+        plan.reuse.push({
+          temp_node_id: draft.temp_id,
+          existing_node_ref: { kind: "node", id: choice.node_ref.id, revision: choice.node_ref.revision },
+          equivalent: true,
+          reason_md: "教材节点与原节点的学习目标一致，可沿用原节点并补教材出处。",
+          added_source_refs: draft.source_refs,
+        });
+      }
+    }
+    if (request.input.intent === "add_textbook") {
+      const sample = fixture.goal_flow.add_textbook.expected.result.reuse.find((entry) => !entry.equivalent);
+      const old = existing.find(({ node_ref }) => node_ref.id === sample?.existing_node_ref.id);
+      const draft = plan.nodes.find(({ temp_id }) => temp_id === sample?.temp_node_id);
+      const baseline = fixture.goal_flow.adopted_nodes.find(({ id }) => id === old?.node_ref.id);
+      if (sample && old && draft && baseline && sameObjectives(old.objectives, baseline.objectives) &&
+        !plan.reuse.some(({ temp_node_id }) => temp_node_id === draft.temp_id)) {
+        plan.reuse.push({
+          ...sample,
+          existing_node_ref: { kind: "node", id: old.node_ref.id, revision: old.node_ref.revision },
+          added_source_refs: draft.source_refs,
+        });
+      }
     }
     return plan;
   }

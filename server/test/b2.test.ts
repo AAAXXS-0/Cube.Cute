@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import pg from "pg";
 import { buildApp } from "../src/app.ts";
-import { miniTextbook } from "../src/fixtures.ts";
+import { fixture, miniTextbook } from "../src/fixtures.ts";
 import { workOnce } from "../src/jobs.ts";
 import type { Ref, StudyGraph, StudyNode, StudyRoute } from "../src/model.ts";
 import type { TextbookPlan } from "../src/plan-validation.ts";
@@ -21,7 +21,18 @@ interface Job {
   id: string;
   status: string;
   stage: string;
-  result?: { kind: string; route_refs: Ref[] };
+  result?: {
+    kind: string;
+    route_refs?: Ref[];
+    suggestion_id?: string;
+    decision?: string;
+    base_route_ref?: Ref;
+    preview?: { nodes: { action: string; existing_node_ref?: Ref }[] };
+    basis?: string;
+    assessment_refs?: Ref[];
+    note_md?: string;
+    items?: { node_ref: Ref; source_refs: Ref[] }[];
+  };
   error?: { code: string; details?: { issues?: { code: string; section_id?: string }[] } };
 }
 
@@ -30,6 +41,7 @@ interface Workspace {
   node?: StudyNode;
   routes: (StudyRoute & { edges: { kind: string; from_node_id: string; to_node_id: string }[] })[];
   focus: { node_id: string; revision: number };
+  route_progress: { route_id: string; completed_count: number; counted_count: number }[];
 }
 
 function tinyPdf(withText = true): Buffer {
@@ -78,7 +90,7 @@ test("B2 textbook ingestion over HTTP and PostgreSQL", { timeout: 45_000 }, asyn
   t.after(async () => { await app.close(); });
 
   async function api<T>(
-    method: "GET" | "POST", path: string, status: number, body?: object | FormData, key: string = randomUUID(),
+    method: "GET" | "POST" | "PUT", path: string, status: number, body?: object | FormData, key: string = randomUUID(),
   ): Promise<T> {
     const json = body !== undefined && !(body instanceof FormData);
     const response = await fetch(base + "/api/v1" + path, {
@@ -102,10 +114,10 @@ test("B2 textbook ingestion over HTTP and PostgreSQL", { timeout: 45_000 }, asyn
 
   async function upload(
     graph: StudyGraph, content: string | Buffer, filename = "network-mini-textbook.md",
-    media = "text/markdown", key: string = randomUUID(),
+    media = "text/markdown", key: string = randomUUID(), purpose = "textbook",
   ) {
     const form = new FormData();
-    form.append("purpose", "textbook");
+    form.append("purpose", purpose);
     form.append("file", new Blob([typeof content === "string" ? content : new Uint8Array(content)], { type: media }), filename);
     return api<{ source_ref: Ref; parse_status: string }>("POST", `/graphs/${graph.id}/sources`, 201, form, key);
   }
@@ -142,7 +154,7 @@ test("B2 textbook ingestion over HTTP and PostgreSQL", { timeout: 45_000 }, asyn
     const completed = await job(plan.id);
     assert.equal(completed.status, "succeeded", JSON.stringify(completed.error));
     assert.equal(completed.result?.kind, "published_routes");
-    assert.equal(completed.result?.route_refs.length, 2);
+    assert.equal(completed.result?.route_refs?.length, 2);
     const published = await workspace(graph);
     assert.equal(published.graph.status, "ready");
     assert.equal(published.focus.node_id, "node_a");
@@ -270,5 +282,139 @@ test("B2 textbook ingestion over HTTP and PostgreSQL", { timeout: 45_000 }, asyn
     assert.equal(needs.status, "needs_source");
     assert.equal(needs.error?.details?.issues?.[0].code, "NO_TEXT_LAYER");
     assert.deepEqual((await workspace(scanGraph)).routes, []);
+  });
+
+  await t.test("goal graph proposal preserves old state until adoption and reuses only equivalent nodes", async () => {
+    const graph = fixture.goal_flow.graph;
+    const before = await workspace(graph);
+    assert.equal(before.graph.status, "sparse");
+    const { source_ref } = await upload(graph, miniTextbook);
+    const routePath = `/graphs/${graph.id}/plans`;
+    const improper = await api<Job>("POST", routePath, 202, { intent: "add_textbook", source_refs: [source_ref] });
+    await workOnce(pool, mockResume, async (request) => {
+      const output = await mockTextbook(request) as { result: TextbookPlan };
+      output.result.reuse.find((entry) => !entry.equivalent)!.equivalent = true;
+      return output;
+    });
+    assert.equal((await job(improper.id)).error?.code, "PLAN_VALIDATION_FAILED");
+    assert.deepEqual((await workspace(graph)).routes, []);
+
+    const queued = await api<Job>("POST", routePath, 202, { intent: "add_textbook", source_refs: [source_ref] });
+    await workOnce(pool, mockResume);
+    const proposal = (await job(queued.id)).result;
+    assert.equal(proposal?.kind, "route_proposal");
+    assert.deepEqual(proposal.preview?.nodes.map(({ action }) => action), ["reuse", "extend", "new"]);
+
+    const readDns = () => api<Workspace>("GET", `/workspace?graph_id=${graph.id}&node_id=node_goal_dns`, 200);
+    const oldDns = await api<StudyNode>("GET", "/refs?kind=node&id=node_goal_dns&revision=1", 200);
+    assert.equal((await workspace(graph)).graph.status, "sparse");
+    assert.equal((await readDns()).node?.revision, 1);
+    const path = `/suggestions/${proposal.suggestion_id}/decisions`;
+    const accepted = await Promise.all([
+      api<{ decision: string; route_refs: Ref[] }>("POST", path, 200, { decision: "adopt" }),
+      api<{ decision: string; route_refs: Ref[] }>("POST", path, 200, { decision: "adopt" }),
+    ]);
+    assert.deepEqual(accepted[0], accepted[1]);
+    assert.equal(accepted[0].route_refs.length, 2);
+    assert.equal((await job(queued.id)).result?.decision, "adopt");
+    await api("POST", path, 409, { decision: "dismiss" });
+
+    const after = await workspace(graph);
+    assert.equal(after.graph.mode, "goal");
+    assert.equal(after.graph.status, "ready");
+    assert.deepEqual(after.focus, before.focus);
+    const full = after.routes.find(({ kind }) => kind === "full")!;
+    assert.equal(full.node_ids[0], "node_goal_dns");
+    assert.notEqual(full.node_ids[1], "node_goal_ttl");
+    assert.equal(after.route_progress.find(({ route_id }) => route_id === full.id)?.completed_count, 1);
+    const revised = await api<StudyNode>("GET", "/refs?kind=node&id=node_goal_dns&revision=2", 200);
+    assert.equal(revised.kind, "predicted");
+    assert.deepEqual(revised.objectives, oldDns.objectives);
+    assert.ok(revised.source_refs.some(({ id }) => id === source_ref.id));
+    assert.ok(revised.source_refs.some(({ id }) => id === "src_rfc1035"));
+    assert.deepEqual(await api("GET", "/refs?kind=node&id=node_goal_dns&revision=1", 200), oldDns);
+    await api("GET", "/refs?kind=record&id=rec_goal_dns&revision=1", 200);
+    await api("GET", "/refs?kind=record&id=rec_goal_ttl&revision=1", 200);
+    await api("GET", "/refs?kind=node&id=node_goal_ttl&revision=1", 200);
+  });
+
+  await t.test("route revision can be dismissed or adopted with its version and rejects a stale sibling", async () => {
+    const graph = fixture.goal_flow.graph;
+    const { source_ref } = await upload(graph, miniTextbook);
+    const previous = await workspace(graph);
+    const full = previous.routes.find(({ kind }) => kind === "full")!;
+    const base = { kind: "route", id: full.id, revision: full.revision };
+    const routePath = `/graphs/${graph.id}/plans`;
+    const first = await api<Job>("POST", routePath, 202, {
+      intent: "revise", source_refs: [source_ref], base_route_ref: base,
+    });
+    const second = await api<Job>("POST", routePath, 202, {
+      intent: "revise", source_refs: [source_ref], base_route_ref: base,
+    });
+    const third = await api<Job>("POST", routePath, 202, {
+      intent: "revise", source_refs: [source_ref], base_route_ref: base,
+    });
+    for (const queued of [first, second, third]) {
+      await workOnce(pool, mockResume);
+      assert.deepEqual((await job(queued.id)).result?.base_route_ref, base);
+    }
+    const decide = (id: string, status: number, decision: string, base_revision?: number) =>
+      api<{ code?: string }>("POST", `/suggestions/${id}/decisions`, status, { decision, base_revision });
+    await decide(third.id, 200, "dismiss");
+    assert.equal((await job(third.id)).result?.decision, "dismiss");
+    assert.deepEqual((await workspace(graph)).routes, previous.routes);
+    assert.equal((await decide(first.id, 409, "adopt", full.revision + 1)).code, "REVISION_CONFLICT");
+    await decide(first.id, 200, "adopt", full.revision);
+    assert.equal((await decide(second.id, 409, "adopt", full.revision)).code, "REVISION_CONFLICT");
+    const current = (await workspace(graph)).routes.find(({ kind }) => kind === "full");
+    assert.equal(current?.id, full.id);
+    assert.equal(current?.revision, full.revision + 1);
+    assert.deepEqual(await api("GET", `/refs?kind=route&id=${full.id}&revision=${full.revision}`, 200), full);
+  });
+
+  await t.test("seven days publish shared-node routes, three days return a checklist, and both indicate the basis", async () => {
+    const graph = fixture.textbook_flow.graph;
+    const assessment = await upload(graph, "本次考试考查 TTL 缓存到期。", "exam.txt", "text/plain", randomUUID(), "assessment");
+    const plan = async (days_available: number, source_refs: Ref[], assessment_md?: string) => {
+      const queued = await api<Job>("POST", `/graphs/${graph.id}/plans`, 202, {
+        intent: "limited", days_available, source_refs, assessment_md,
+      });
+      await workOnce(pool, mockResume, () => Promise.reject(new Error("Limited routes use the stored textbook basis")));
+      const completed = await job(queued.id);
+      assert.equal(completed.status, "succeeded", JSON.stringify(completed.error));
+      return completed.result!;
+    };
+    const scoped7 = await plan(7, [assessment.source_ref]);
+    const based7 = await plan(7, []);
+    assert.equal(scoped7.kind, "published_routes");
+    assert.equal(scoped7.basis, "assessment");
+    assert.deepEqual(scoped7.assessment_refs, [assessment.source_ref]);
+    assert.equal(based7.kind, "published_routes");
+    assert.equal(based7.basis, "textbook");
+    assert.match(based7.note_md!, /教材基础/);
+
+    const readRoute = (ref: Ref) => api<StudyRoute>("GET", `/refs?kind=route&id=${ref.id}&revision=${ref.revision}`, 200);
+    assert.deepEqual((await readRoute(scoped7.route_refs![0])).node_ids, ["node_a", "node_b"]);
+    assert.deepEqual((await readRoute(based7.route_refs![0])).node_ids, ["node_a", "node_c"]);
+    const scoped3 = await plan(3, [], "考查 HTTP 消息。");
+    const based3 = await plan(3, []);
+    assert.equal(scoped3.kind, "study_checklist");
+    assert.equal(scoped3.basis, "assessment");
+    assert.deepEqual(scoped3.items?.map(({ node_ref }) => node_ref.id), ["node_c"]);
+    assert.ok(scoped3.items?.[0].source_refs.length);
+    assert.equal(based3.kind, "study_checklist");
+    assert.equal(based3.basis, "textbook");
+    assert.match(based3.note_md!, /Teacher 提问/);
+    assert.equal((await workspace(graph)).routes.filter(({ kind }) => kind === "limited").length, 2);
+
+    const done = await api<{ route_progress: Workspace["route_progress"] }>(
+      "PUT", "/nodes/node_a/completion", 200, { completed: true },
+    );
+    assert.equal(done.route_progress.length, 4);
+    assert.ok(done.route_progress.every(({ completed_count }) => completed_count === 1));
+    const undone = await api<{ route_progress: Workspace["route_progress"] }>(
+      "PUT", "/nodes/node_a/completion", 200, { completed: false },
+    );
+    assert.ok(undone.route_progress.every(({ completed_count }) => completed_count === 0));
   });
 });

@@ -56,8 +56,18 @@ export interface StudyNode extends Versioned {
 export interface StudyRoute extends Versioned {
   graph_id: string;
   kind: string;
+  title: string;
   node_ids: string[];
   counted_node_ids: string[];
+  edges: RouteEdge[];
+}
+
+export interface RouteEdge {
+  kind: "prerequisite" | "related";
+  from_node_id: string;
+  to_node_id: string;
+  target_objective_id?: string;
+  reason_md?: string;
 }
 
 export interface StudyRecord extends Versioned {
@@ -105,12 +115,13 @@ export interface TextbookRequest {
   request_id: string;
   input: {
     goal: string;
-    intent: "full";
+    intent: "full" | "add_textbook" | "revise";
     scope: { kind: "all" | "selected"; section_ids: string[] };
     sections: { section_id: string; title: string; source_ref: Ref; text_md: string }[];
     assessment_refs: Ref[];
     assessment_md?: string;
-    existing_nodes: [];
+    existing_nodes: ExistingPlanNode[];
+    base_route_ref?: Ref;
     source_catalog: Source[];
   };
 }
@@ -118,12 +129,21 @@ export interface TextbookRequest {
 export interface TextbookJobInput {
   request_id: string;
   goal: string;
-  intent: "full";
+  intent: TextbookRequest["input"]["intent"] | "limited";
   source_refs: Ref[];
   scope?: { kind: "all" | "selected"; section_ids?: string[] };
   assessment_md?: string;
+  days_available?: number;
+  base_route_ref?: Ref;
+  basis?: { routes: StudyRoute[]; nodes: StudyNode[] };
   prepared?: TextbookRequest;
   preparation_issues?: TextbookIssue[];
+}
+
+export interface ExistingPlanNode {
+  node_ref: Ref;
+  objectives: StudyNode["objectives"];
+  source_refs: Ref[];
 }
 
 export interface TextbookIssue {

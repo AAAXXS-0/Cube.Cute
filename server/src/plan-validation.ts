@@ -15,7 +15,7 @@ const sourceRef = z.strictObject({
     label: z.string().min(1).optional(),
     line_start: z.number().int().positive().optional(),
     line_end: z.number().int().positive().optional(),
-  }),
+  }).optional(),
 });
 const refs = z.array(sourceRef).min(1).max(120);
 const objectives = z.array(z.object({ id: identifier, text: prose })).min(1).max(30);
@@ -57,6 +57,15 @@ const verification = z.object({
   coverage: z.string(), prerequisites: z.string(), activities: z.string(),
   issues: z.array(z.unknown()).max(240),
 });
+const reuse = z.object({
+  temp_node_id: identifier,
+  existing_node_ref: z.strictObject({
+    kind: z.literal("node"), id: identifier, revision: z.number().int().positive(),
+  }),
+  equivalent: z.boolean(),
+  reason_md: prose,
+  added_source_refs: z.array(sourceRef).max(120),
+});
 const plan = z.object({
   nodes: z.array(node).min(1).max(240),
   routes: z.array(route).length(2),
@@ -67,7 +76,7 @@ const plan = z.object({
   practice_alignment: z.array(z.object({
     activity_id: identifier, node_id: identifier, objective_ids: ids.min(1), check: prose,
   })).min(1).max(1200),
-  reuse: z.array(z.unknown()).length(0),
+  reuse: z.array(reuse).max(240),
   verification,
 });
 const envelope = z.object({
@@ -92,13 +101,24 @@ function sameUnique(left: string[], right: string[]): boolean {
     left.length === right.length && left.every((id) => right.includes(id));
 }
 
+export function sameObjectives(
+  left: { id: string; text: string }[], right: { id: string; text: string }[],
+): boolean {
+  const keys = (entries: typeof left) => entries.map(({ id, text }) =>
+    canonicalJson([id, text.normalize("NFC").trim().replace(/\s+/g, " ")]));
+  return sameUnique(keys(left), keys(right));
+}
+
 function checkPlan(request: TextbookRequest, result: TextbookPlan): void {
   if (result.verification.coverage !== "pass" || result.verification.prerequisites !== "pass" ||
     result.verification.activities !== "pass") {
     invalid("教学验收未通过", { verification: result.verification });
   }
   const sections = new Map(request.input.sections.map((entry) => [entry.section_id, entry]));
-  const allowed = new Set([...sections.values()].map(({ source_ref }) => canonicalJson(source_ref)));
+  const textbookRefs = new Set([...sections.values()].map(({ source_ref }) => canonicalJson(source_ref)));
+  const allowed = new Set([
+    ...textbookRefs, ...request.input.existing_nodes.flatMap(({ source_refs }) => source_refs.map(canonicalJson)),
+  ]);
   const checkSources = (references: z.infer<typeof refs>) => {
     if (!references.every((ref) => allowed.has(canonicalJson(ref)))) {
       invalid("教材编排引用了本次输入之外的原文或版本");
@@ -120,6 +140,24 @@ function checkPlan(request: TextbookRequest, result: TextbookPlan): void {
       }
       actualPractice.set(key, practice.objective_ids);
       checkSources(practice.source_refs);
+    }
+  }
+  const existing = new Map(request.input.existing_nodes.map((entry) => [canonicalJson(entry.node_ref), entry]));
+  const mappedNodes = new Set<string>();
+  const reusedNodes = new Set<string>();
+  for (const entry of result.reuse) {
+    const draft = nodes.get(entry.temp_node_id);
+    const old = existing.get(canonicalJson(entry.existing_node_ref));
+    if (!draft || !old || mappedNodes.has(entry.temp_node_id) ||
+      !entry.added_source_refs.every((ref) => textbookRefs.has(canonicalJson(ref)))) {
+      invalid("旧节点映射不属于本次编排或含无效出处", { temp_node_id: entry.temp_node_id });
+    }
+    mappedNodes.add(entry.temp_node_id);
+    if (entry.equivalent) {
+      if (!sameObjectives(old.objectives, draft.objectives) || reusedNodes.has(old.node_ref.id)) {
+        invalid("复用节点的学习要求或目标 ID 已变化", { node_ref: old.node_ref });
+      }
+      reusedNodes.add(old.node_ref.id);
     }
   }
 

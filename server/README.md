@@ -49,7 +49,21 @@ API 默认监听 `http://127.0.0.1:3000/api/v1`。本轮使用服务端配置的
 
 将上面的对象作为 `scope`。仅凭收到的原件可以识别空小节和无文字层的 PDF 页，已从文件消失的标题需要预期范围才能查出。编排缺件时任务返回 `needs_source` 及具体小节。重新上传完整原件后，向 `POST /jobs/:id/retry` 提交新的 `source_refs`，后端保留原范围并创建新任务。普通网络重试沿用原请求键和原输入。
 
-文件支持带文字层的 PDF、UTF-8 Markdown 和纯文本，单文件上限为 12 MiB。PDF 空页或无法提取文字的页会给出待补件状态。当前导入入口覆盖首次全书编排，限时路线和原图补教材仍待接入。
+文件支持带文字层的 PDF、UTF-8 Markdown 和纯文本，单文件上限为 12 MiB。PDF 空页或无法提取文字的页会给出待补件状态。
+
+## 原图补教材与修订
+
+样例装载包含目标图 `g_web_goal`、已采纳的两个节点及旧学习记录。在该图上传网络短教材，向 `POST /graphs/:id/plans` 提交 `intent: "add_textbook"` 和本次 `source_refs`。任务返回 `route_proposal`，`preview` 列出复用、扩展和新增节点及原文依据。
+
+使用 `POST /suggestions/:id/decisions` 提交 `decision: "adopt"` 或 `"dismiss"`。确认前图与路线照常使用。采用后，学习要求和目标 ID 一致的节点沿用原 ID、完成标记和历史记录，新增学习要求使用新节点。刷新后可从原任务的 `result.decision` 查看决定。
+
+修订已发布的路线使用 `intent: "revise"`，同时传现行 `base_route_ref` 和已上传的教材引用，采纳时传该路线的 `base_revision`。从目标图再次补教材时，若已有教材路线，也要给基准版本。其他方案先一步更新了路线或相关节点时，采纳返回 `REVISION_CONFLICT`，可按当前版本重新准备。旧路线和旧节点可通过 `GET /refs` 按原版本读取。
+
+## 限时学习
+
+在已有全书路线的图调用 `POST /graphs/:id/plans`，提供 `intent: "limited"`、`days_available` 和 `source_refs`。已有教材只需传空的 `source_refs`。如有样题或考查范围，可填写 `assessment_md`，或以 `purpose: "assessment"` 上传后传入文件版本。
+
+后端按已发布节点的标题和术语匹配考查资料，并补齐必要前置。没有匹配到具体章节时，结果标明教材基础。少于 7 天返回带原文和节点入口的 `study_checklist`，至少 7 天发布独立的限时路线。路线沿用同一节点 ID，完成与取消会反映在引用该节点的各条路线里。
 
 ## 教学工作流
 
@@ -71,4 +85,4 @@ npm.cmd run test:b2
 
 测试覆盖 A/B/S 焦点和出处、重复请求、焦点及记录版本冲突、重启后执行已排队任务、两种支线成果、无效工作流输出重试和 worker 中断后接管。临时 schema 在测试退出时移除。
 
-B2 通过真实 HTTP 和 PostgreSQL 检查 B1 数据迁移、原件回查、缺节和补件、四类非法工作流结果、并发只发布一份路线，以及 PDF 页码和无文字层状态。
+B2 通过真实 HTTP 和 PostgreSQL 检查原件回查、缺节补件、非法工作流结果、PDF 页码和无文字层状态。回归还覆盖采纳前后的版本与记录、修订并发冲突，以及有无考查资料时分别生成 3 天清单和 7 天路线。

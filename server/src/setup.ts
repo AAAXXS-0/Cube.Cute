@@ -5,7 +5,7 @@ import { database, getFocus, putVersion, transaction } from "./db.ts";
 import { fixture, miniTextbook } from "./fixtures.ts";
 
 export async function migrate(pool: Pool): Promise<void> {
-  const versions = ["001-b1", "002-textbook-import"];
+  const versions = ["001-b1", "002-textbook-import", "003-route-proposals"];
   await transaction(pool, async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(1721001)");
     await client.query("CREATE TABLE IF NOT EXISTS schema_migrations (version text PRIMARY KEY)");
@@ -36,6 +36,21 @@ export async function seed(pool: Pool, learner: string): Promise<void> {
     }
     for (const route of routes) {
       await putVersion(client, learner, graph.id, "route", route, null, true);
+    }
+    const goal = fixture.goal_flow;
+    const goalGraph = await client.query(
+      "INSERT INTO graphs VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+      [learner, goal.graph.id, goal.graph],
+    );
+    if (goalGraph.rowCount) {
+      for (const node of goal.adopted_nodes) await putVersion(client, learner, goal.graph.id, "node", node);
+      for (const record of goal.sample_records) {
+        await putVersion(client, learner, goal.graph.id, "record", record, record.node_id);
+      }
+      await client.query(
+        "INSERT INTO node_completions (learner_id, graph_id, node_id, marked_at) VALUES ($1, $2, $3, $4)",
+        [learner, goal.graph.id, goal.completion_after_learning.node_id, goal.completion_after_learning.marked_at],
+      );
     }
     if (existingFocus === null) {
       await client.query("UPDATE learner_focus SET focus = $2 WHERE learner_id = $1", [learner, focus]);

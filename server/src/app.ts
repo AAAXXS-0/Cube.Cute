@@ -15,6 +15,8 @@ import { identifyFile, maxSourceBytes, sourceFile, storeMaterial } from "./mater
 import type { Purpose, Upload } from "./materials.ts";
 import { ApiError, canonicalJson } from "./model.ts";
 import type { Checkpoint, Focus, Locator, Ref, RefKind, StudyGraph } from "./model.ts";
+import { decideRouteProposal } from "./route-proposals.ts";
+import type { RouteDecision } from "./route-proposals.ts";
 import { createGraph } from "./textbook.ts";
 import type { PlanInput } from "./textbook.ts";
 
@@ -239,18 +241,32 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
 
   app.post<{ Params: { id: string }; Body: PlanInput }>(prefix + "/graphs/:id/plans", {
     schema: { ...nodeParam, body: object({
-      intent: { const: "full" },
-      source_refs: { ...refs, minItems: 1, maxItems: 12 },
+      intent: { enum: ["full", "add_textbook", "revise", "limited"] },
+      source_refs: { ...refs, maxItems: 12 },
       scope: object({
         kind: { enum: ["all", "selected"] },
         section_ids: { type: "array", minItems: 1, maxItems: 240, items: id },
       }, ["kind"]),
       assessment_md: markdown,
+      days_available: revision,
+      base_route_ref: ref,
     }, ["intent", "source_refs"]) },
   }, async (request, reply) => {
     const data = await write(request, (client) => enqueueTextbook(client, learner, request.params.id, request.body));
     return reply.code(202).send({ data });
   });
+
+  app.post<{ Params: { id: string }; Body: { decision: RouteDecision; base_revision?: number } }>(
+    prefix + "/suggestions/:id/decisions", {
+      schema: { ...nodeParam, body: object({
+        decision: { enum: ["adopt", "dismiss"] }, base_revision: revision,
+      }, ["decision"]) },
+    }, async (request) => ({
+      data: await write(request, (client) => decideRouteProposal(
+        client, learner, request.params.id, request.body.decision, request.body.base_revision,
+      )),
+    }),
+  );
 
   app.post<{ Body: { node_id: string; expected_focus_revision: number | null; checkpoint?: Checkpoint } }>(
     prefix + "/focus/start", {

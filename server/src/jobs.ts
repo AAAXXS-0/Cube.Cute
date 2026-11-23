@@ -2,11 +2,14 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Pool, PoolClient } from "pg";
 import { checkRefs, putVersion, transaction } from "./db.ts";
+import { finishLimitedStudy, planLimitedStudy } from "./limited-study.ts";
+import type { LimitedStudy } from "./limited-study.ts";
 import { ApiError, versionRef } from "./model.ts";
 import type { JobInput, JobKind, Ref, ResumeRequest, StudyRecord, TeacherInput, TextbookJobInput, TextbookRequest } from "./model.ts";
 import { parseTextbookResponse } from "./plan-validation.ts";
 import type { TextbookPlan } from "./plan-validation.ts";
-import { createPlanInput, preparePlan, publishPlan } from "./textbook.ts";
+import { completeTextbookPlan } from "./route-proposals.ts";
+import { createPlanInput, preparePlan } from "./textbook.ts";
 import type { PlanInput } from "./textbook.ts";
 import { mockTextbook, parseResumeResponse } from "./workflows.ts";
 import type { ResumeProvider, TextbookProvider } from "./workflows.ts";
@@ -66,6 +69,8 @@ export async function retryJob(client: PoolClient, learner: string, id: string, 
       source_refs: sourceRefs,
       scope: job.input.prepared?.input.scope.section_ids.length ? job.input.prepared.input.scope : job.input.scope,
       assessment_md: job.input.assessment_md,
+      days_available: job.input.days_available,
+      base_route_ref: job.input.base_route_ref,
     });
   }
   await client.query(
@@ -105,6 +110,7 @@ async function claim(pool: Pool): Promise<ClaimedJob | undefined> {
 type JobResult =
   | { status: "succeeded"; kind: "answer"; body: string; refs: Ref[]; nextStep?: string }
   | { status: "succeeded"; kind: "publish"; request: TextbookRequest; plan: TextbookPlan }
+  | { status: "succeeded"; kind: "limited"; plan: LimitedStudy }
   | { status: "failed" | "needs_source"; error: object };
 
 async function buildResult(job: ClaimedJob, provider: ResumeProvider): Promise<JobResult> {
@@ -149,6 +155,12 @@ async function stagePlan(pool: Pool, job: ClaimedJob, stage: string, input?: Tex
 
 async function buildPlan(pool: Pool, job: ClaimedJob, provider: TextbookProvider): Promise<JobResult> {
   const input = job.input as TextbookJobInput;
+  if (input.intent === "limited") {
+    await stagePlan(pool, job, "analyze");
+    const plan = await planLimitedStudy(pool, job.learner_id, input);
+    await stagePlan(pool, job, plan.days_available < 7 ? "verify" : "publish");
+    return { status: "succeeded", kind: "limited", plan };
+  }
   const { request, issues } = await preparePlan(pool, job.learner_id, input);
   await stagePlan(pool, job, "analyze", { ...input, prepared: request, preparation_issues: issues });
   if (issues.length) {
@@ -167,7 +179,7 @@ async function buildPlan(pool: Pool, job: ClaimedJob, provider: TextbookProvider
       message: "教材编排尚未完成", details: { issues: response.issues },
     } };
   }
-  await stagePlan(pool, job, "publish");
+  await stagePlan(pool, job, input.intent === "full" ? "publish" : "propose");
   return { status: "succeeded", kind: "publish", request, plan: response.plan };
 }
 
@@ -184,7 +196,9 @@ async function finish(pool: Pool, job: ClaimedJob, output: JobResult): Promise<v
     let result: object | null = null;
     let error: object | null = null;
     if (output.status === "succeeded" && output.kind === "publish") {
-      result = await publishPlan(client, job, output.request, output.plan);
+      result = await completeTextbookPlan(client, job, job.input as TextbookJobInput, output.request, output.plan);
+    } else if (output.status === "succeeded" && output.kind === "limited") {
+      result = await finishLimitedStudy(client, job, job.input as TextbookJobInput, output.plan);
     } else if (output.status === "succeeded") {
       if (!job.node_id) throw new Error("Missing destination node for teaching answer");
       await checkRefs(client, job.learner_id, output.refs);
