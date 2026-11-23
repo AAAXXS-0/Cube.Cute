@@ -3,9 +3,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { Pool, PoolClient } from "pg";
 import { checkRefs, putVersion, transaction } from "./db.ts";
 import { ApiError, versionRef } from "./model.ts";
-import type { Focus, JobInput, JobKind, Ref, ResumeRequest, StudyRecord, TeacherInput } from "./model.ts";
-import { parseResumeResponse } from "./workflows.ts";
-import type { ResumeProvider } from "./workflows.ts";
+import type { JobInput, JobKind, Ref, ResumeRequest, StudyRecord, TeacherInput, TextbookJobInput, TextbookRequest } from "./model.ts";
+import { parseTextbookResponse } from "./plan-validation.ts";
+import type { TextbookPlan } from "./plan-validation.ts";
+import { createPlanInput, preparePlan, publishPlan } from "./textbook.ts";
+import type { PlanInput } from "./textbook.ts";
+import { mockTextbook, parseResumeResponse } from "./workflows.ts";
+import type { ResumeProvider, TextbookProvider } from "./workflows.ts";
 
 export const publicJobColumns = "id, kind, status, stage, result, error, updated_at";
 
@@ -13,7 +17,7 @@ interface ClaimedJob {
   id: string;
   learner_id: string;
   graph_id: string;
-  node_id: string;
+  node_id: string | null;
   kind: JobKind;
   input: JobInput;
   lease_token: string;
@@ -21,11 +25,13 @@ interface ClaimedJob {
 
 const maxClaims = 3;
 
-export async function enqueue(client: PoolClient, learner: string, kind: JobKind, focus: Focus, input: JobInput) {
+export async function enqueue(
+  client: PoolClient, learner: string, kind: JobKind, scope: { graph_id: string; node_id: string | null }, input: JobInput,
+) {
   const id = randomUUID();
   await client.query(
     "INSERT INTO jobs (id, learner_id, graph_id, node_id, kind, input) VALUES ($1, $2, $3, $4, $5, $6)",
-    [id, learner, focus.graph_id, focus.node_id, kind, input],
+    [id, learner, scope.graph_id, scope.node_id, kind, input],
   );
   return id;
 }
@@ -39,7 +45,29 @@ export async function getJob(client: PoolClient, learner: string, id: string) {
   return rows[0];
 }
 
-export async function retryJob(client: PoolClient, learner: string, id: string) {
+export async function enqueueTextbook(client: PoolClient, learner: string, graphId: string, input: PlanInput) {
+  const snapshot = await createPlanInput(client, learner, graphId, input);
+  const id = await enqueue(client, learner, "textbook_plan", { graph_id: graphId, node_id: null }, snapshot);
+  return getJob(client, learner, id);
+}
+
+export async function retryJob(client: PoolClient, learner: string, id: string, sourceRefs?: Ref[]) {
+  if (sourceRefs) {
+    const { rows } = await client.query<{ kind: JobKind; status: string; graph_id: string; input: TextbookJobInput }>(
+      "SELECT kind, status, graph_id, input FROM jobs WHERE learner_id = $1 AND id = $2 FOR UPDATE",
+      [learner, id],
+    );
+    const job = rows[0];
+    if (!job) throw new ApiError(404, "REF_UNAVAILABLE", "找不到该任务");
+    if (job.kind !== "textbook_plan") throw new ApiError(422, "INVALID_INPUT", "该任务不支持替换教材");
+    if (job.status !== "failed" && job.status !== "needs_source") return getJob(client, learner, id);
+    return enqueueTextbook(client, learner, job.graph_id, {
+      intent: job.input.intent,
+      source_refs: sourceRefs,
+      scope: job.input.prepared?.input.scope.section_ids.length ? job.input.prepared.input.scope : job.input.scope,
+      assessment_md: job.input.assessment_md,
+    });
+  }
   await client.query(
     `UPDATE jobs SET status = 'queued', stage = 'queued', attempts = 0, error = NULL, updated_at = now()
      WHERE learner_id = $1 AND id = $2 AND status IN ('failed', 'needs_source')`,
@@ -63,7 +91,9 @@ async function claim(pool: Pool): Promise<ClaimedJob | undefined> {
          AND attempts < $1
        ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
      )
-     UPDATE jobs SET status = 'running', stage = 'teach', attempts = attempts + 1,
+     UPDATE jobs SET status = 'running',
+       stage = CASE WHEN jobs.kind = 'textbook_plan' THEN 'parse' ELSE 'teach' END,
+       attempts = attempts + 1,
        lease_token = $2, lease_until = now() + interval '90 seconds', updated_at = now()
      FROM next_job WHERE jobs.id = next_job.id
      RETURNING jobs.id, learner_id, graph_id, node_id, kind, input, lease_token`,
@@ -73,14 +103,15 @@ async function claim(pool: Pool): Promise<ClaimedJob | undefined> {
 }
 
 type JobResult =
-  | { status: "succeeded"; body: string; refs: Ref[]; nextStep?: string }
+  | { status: "succeeded"; kind: "answer"; body: string; refs: Ref[]; nextStep?: string }
+  | { status: "succeeded"; kind: "publish"; request: TextbookRequest; plan: TextbookPlan }
   | { status: "failed" | "needs_source"; error: object };
 
 async function buildResult(job: ClaimedJob, provider: ResumeProvider): Promise<JobResult> {
   if (job.kind === "teacher_message") {
     const { intent, record } = job.input as TeacherInput;
     return {
-      status: "succeeded",
+      status: "succeeded", kind: "answer",
       body: intent === "check"
         ? "（本地联调）已保存待核查版本，当前未给出教学评价。"
         : "（本地联调）已按提问时的学习节点保存问题和引用。",
@@ -101,9 +132,43 @@ async function buildResult(job: ClaimedJob, provider: ResumeProvider): Promise<J
     };
   }
   return {
-    status: "succeeded", body: output.result.reply_md,
+    status: "succeeded", kind: "answer", body: output.result.reply_md,
     refs: output.result.used_refs, nextStep: output.result.next_step_md,
   };
+}
+
+async function stagePlan(pool: Pool, job: ClaimedJob, stage: string, input?: TextbookJobInput) {
+  const state = await pool.query(
+    `UPDATE jobs SET stage = $3, input = coalesce($4::jsonb, input), updated_at = now(),
+       lease_until = now() + interval '90 seconds'
+     WHERE id = $1 AND status = 'running' AND lease_token = $2 AND lease_until > now()`,
+    [job.id, job.lease_token, stage, input ?? null],
+  );
+  if (!state.rowCount) throw new ApiError(409, "WORKFLOW_INTERRUPTED", "任务已由其他 worker 接管");
+}
+
+async function buildPlan(pool: Pool, job: ClaimedJob, provider: TextbookProvider): Promise<JobResult> {
+  const input = job.input as TextbookJobInput;
+  const { request, issues } = await preparePlan(pool, job.learner_id, input);
+  await stagePlan(pool, job, "analyze", { ...input, prepared: request, preparation_issues: issues });
+  if (issues.length) {
+    return { status: "needs_source", error: {
+      code: "NEEDS_SOURCE", message: "请补全编排所需的教材", details: { issues },
+    } };
+  }
+  await stagePlan(pool, job, "assemble");
+  // Validate against the persisted snapshot even when a local provider mutates its input.
+  const raw = await provider(structuredClone(request));
+  await stagePlan(pool, job, "verify");
+  const response = parseTextbookResponse(request, raw);
+  if (response.outcome !== "ok") {
+    return { status: response.outcome, error: {
+      code: response.outcome === "needs_source" ? "NEEDS_SOURCE" : "WORKFLOW_FAILED",
+      message: "教材编排尚未完成", details: { issues: response.issues },
+    } };
+  }
+  await stagePlan(pool, job, "publish");
+  return { status: "succeeded", kind: "publish", request, plan: response.plan };
 }
 
 async function finish(pool: Pool, job: ClaimedJob, output: JobResult): Promise<void> {
@@ -118,7 +183,10 @@ async function finish(pool: Pool, job: ClaimedJob, output: JobResult): Promise<v
     if (!owner.rowCount) return;
     let result: object | null = null;
     let error: object | null = null;
-    if (output.status === "succeeded") {
+    if (output.status === "succeeded" && output.kind === "publish") {
+      result = await publishPlan(client, job, output.request, output.plan);
+    } else if (output.status === "succeeded") {
+      if (!job.node_id) throw new Error("Missing destination node for teaching answer");
       await checkRefs(client, job.learner_id, output.refs);
       const answer: StudyRecord = {
         id: randomUUID(), revision: 1,
@@ -141,14 +209,19 @@ async function finish(pool: Pool, job: ClaimedJob, output: JobResult): Promise<v
   });
 }
 
-export async function workOnce(pool: Pool, provider: ResumeProvider): Promise<boolean> {
+export async function workOnce(
+  pool: Pool, provider: ResumeProvider, textbookProvider = mockTextbook,
+): Promise<boolean> {
   const job = await claim(pool);
   if (!job) return false;
   try {
-    await finish(pool, job, await buildResult(job, provider));
+    const result = job.kind === "textbook_plan"
+      ? await buildPlan(pool, job, textbookProvider)
+      : await buildResult(job, provider);
+    await finish(pool, job, result);
   } catch (error) {
     const detail = error instanceof ApiError
-      ? { code: error.code, message: error.message }
+      ? { code: error.code, message: error.message, details: error.details }
       : { code: "WORKFLOW_UNAVAILABLE", message: "教学任务暂时无法完成，可以重试" };
     await finish(pool, job, { status: "failed", error: detail });
   }
@@ -157,10 +230,11 @@ export async function workOnce(pool: Pool, provider: ResumeProvider): Promise<bo
 
 export async function runWorker(
   pool: Pool, provider: ResumeProvider, signal: AbortSignal, report: (error: unknown) => void,
+  textbookProvider = mockTextbook,
 ): Promise<void> {
   while (!signal.aborted) {
     try {
-      if (await workOnce(pool, provider)) continue;
+      if (await workOnce(pool, provider, textbookProvider)) continue;
     } catch (error) {
       report(error);
     }

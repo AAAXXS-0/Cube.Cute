@@ -1,7 +1,7 @@
 import pg from "pg";
 import type { Pool, PoolClient } from "pg";
 import { ApiError } from "./model.ts";
-import type { Checkpoint, Focus, Ref, Source, StoredKind, StudyNode, StudyRecord, Versioned } from "./model.ts";
+import type { Checkpoint, Focus, MaterialSection, Ref, Source, StoredKind, StudyNode, StudyRecord, Versioned } from "./model.ts";
 
 export function database(): Pool {
   const connectionString = process.env.DATABASE_URL;
@@ -99,17 +99,49 @@ export async function readRef(client: PoolClient, learner: string, ref: Ref): Pr
   const doc = await getVersion(client, learner, ref.kind, ref.id, ref.revision);
   if (!doc || ("state" in doc && doc.state === "draft")) throw missing();
   const location = ref.locator;
+  if (ref.kind === "source") {
+    const { rows } = await client.query<{ sections: MaterialSection[] | null }>(
+      "SELECT sections FROM source_files WHERE learner_id = $1 AND id = $2 AND revision = $3",
+      [learner, ref.id, ref.revision],
+    );
+    const stored = rows[0];
+    const hasLocation = location && Object.keys(location).length > 0;
+    if (hasLocation && (location.activity_id || location.quote !== undefined ||
+      location.start !== undefined || location.end !== undefined)) throw missing();
+
+    if (!stored) {
+      if (hasLocation && (!location.section ||
+        !(doc as Source).sections?.some(({ title }) => title === location.section) ||
+        location.page !== undefined || location.label !== undefined ||
+        location.line_start !== undefined || location.line_end !== undefined)) throw missing();
+      return doc;
+    }
+
+    const section = hasLocation && stored.sections?.find((candidate) =>
+      (!location.section || location.section === candidate.title) &&
+      (location.page === undefined || location.page === candidate.page) &&
+      (location.label === undefined || location.label === candidate.label) &&
+      (location.line_start === undefined || (candidate.line_start !== undefined &&
+        location.line_start >= candidate.line_start && location.line_start <= (candidate.line_end ?? 0))) &&
+      (location.line_end === undefined || (candidate.line_end !== undefined &&
+        location.line_end <= candidate.line_end && location.line_end >= (location.line_start ?? candidate.line_start ?? 0))),
+    );
+    if (hasLocation && !section) throw missing();
+    return Object.assign({}, doc, {
+      sections: stored.sections?.map(({ text_md, ...entry }) => ({ ...entry, excerpt_md: text_md.slice(0, 600) })),
+      excerpt_md: section ? section.text_md : undefined,
+      parse_status: stored.sections === null ? "queued" :
+        stored.sections.some((entry) => entry.issue) ? "needs_source" : "succeeded",
+      attachment_path: `/api/v1/refs/file?id=${encodeURIComponent(ref.id)}&revision=${ref.revision}`,
+    });
+  }
   if (!location) return doc;
 
   if (location.activity_id && (ref.kind !== "node" ||
     !(doc as StudyNode).activities.some((activity) => activity.id === location.activity_id))) {
     throw missing();
   }
-  if (location.section && (ref.kind !== "source" ||
-    !(doc as Source).sections?.some((section) => section.title === location.section))) {
-    throw missing();
-  }
-  if (location.page !== undefined || location.label !== undefined ||
+  if (location.section || location.page !== undefined || location.label !== undefined ||
     location.line_start !== undefined || location.line_end !== undefined) {
     throw missing();
   }

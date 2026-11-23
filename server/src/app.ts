@@ -1,16 +1,22 @@
 import { createHash } from "node:crypto";
+import multipart from "@fastify/multipart";
 import Fastify from "fastify";
 import type { FastifyRequest } from "fastify";
 import type { Pool, PoolClient } from "pg";
+import { z } from "zod";
 import { checkedFocus, readRef, transaction } from "./db.ts";
-import { getJob, retryJob } from "./jobs.ts";
+import { enqueueTextbook, getJob, retryJob } from "./jobs.ts";
 import {
   askTeacher, learnerRecordKinds, nodeHistory, openBranch, returnFromBranch,
   saveCheckpoint, saveRecord, setCompletion, startFocus, workspace,
 } from "./learning.ts";
 import type { RecordInput } from "./learning.ts";
+import { identifyFile, maxSourceBytes, sourceFile, storeMaterial } from "./materials.ts";
+import type { Purpose, Upload } from "./materials.ts";
 import { ApiError, canonicalJson } from "./model.ts";
-import type { Checkpoint, Focus, Locator, Ref, RefKind } from "./model.ts";
+import type { Checkpoint, Focus, Locator, Ref, RefKind, StudyGraph } from "./model.ts";
+import { createGraph } from "./textbook.ts";
+import type { PlanInput } from "./textbook.ts";
 
 const prefix = "/api/v1";
 const id = { type: "string", minLength: 1, maxLength: 200 };
@@ -50,6 +56,13 @@ const queryLocatorFields = {
 const refQuery = object(
   { ...queryLocatorFields, kind: refKind, id, revision: textRevision }, ["kind", "id", "revision"],
 );
+const retryBody = z.strictObject({
+  source_refs: z.array(z.strictObject({
+    kind: z.literal("source"),
+    id: z.string().min(1).max(200),
+    revision: z.number().int().min(1).max(revision.maximum),
+  })).min(1).max(12).optional(),
+}).optional();
 
 interface FocusInput {
   expected_focus_revision: number;
@@ -89,6 +102,7 @@ function queryRef(query: RefQuery): Ref {
 
 async function idempotent<T>(
   pool: Pool, learner: string, request: FastifyRequest, run: (client: PoolClient) => Promise<T>,
+  body: unknown = request.body,
 ): Promise<T> {
   const key = request.headers["idempotency-key"];
   if (typeof key !== "string" || !/^[!-~]{1,200}$/.test(key) || key.includes(",")) {
@@ -96,7 +110,7 @@ async function idempotent<T>(
   }
   const operation = request.method + " " + request.routeOptions.url;
   const fingerprint = createHash("sha256")
-    .update(canonicalJson({ params: request.params, body: request.body })).digest("hex");
+    .update(canonicalJson({ params: request.params, body })).digest("hex");
   return transaction(pool, async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
       canonicalJson([learner, operation, key]),
@@ -121,8 +135,32 @@ async function idempotent<T>(
   });
 }
 
+async function readUpload(request: FastifyRequest): Promise<Upload> {
+  if (!request.isMultipart()) throw new ApiError(422, "INVALID_INPUT", "请使用 multipart/form-data 上传教材");
+  let upload: Omit<Upload, "purpose"> | undefined;
+  let purpose: Purpose = "textbook";
+  for await (const part of request.parts()) {
+    if (part.type === "file") {
+      const bytes = await part.toBuffer();
+      const filename = part.filename.split(/[\\/]/).at(-1) ?? "";
+      if (part.fieldname !== "file" || !filename || filename.length > 200) {
+        throw new ApiError(422, "INVALID_INPUT", "教材应放在 file 字段中，文件名最多 200 字符");
+      }
+      upload = { filename, mediaType: identifyFile(filename, part.mimetype, bytes), bytes };
+    } else if (part.fieldname === "purpose" &&
+      (part.value === "textbook" || part.value === "assessment" || part.value === "supplement")) {
+      purpose = part.value;
+    } else {
+      throw new ApiError(422, "INVALID_INPUT", "教材用途无效");
+    }
+  }
+  if (!upload) throw new ApiError(422, "INVALID_INPUT", "缺少教材文件");
+  return { ...upload, purpose };
+}
+
 export function buildApp(pool: Pool, learner: string, logger = false) {
   const app = Fastify({ logger, ajv: { customOptions: { coerceTypes: false, removeAdditional: false } } });
+  void app.register(multipart, { limits: { files: 1, fields: 1, parts: 3, fileSize: maxSourceBytes } });
   const read = <T>(handler: (client: PoolClient) => Promise<T>) => transaction(pool, handler, true);
   const write = <T>(request: FastifyRequest, handler: (client: PoolClient) => Promise<T>) =>
     idempotent(pool, learner, request, handler);
@@ -164,6 +202,55 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
   }, async (request) => ({
     data: await read((client) => readRef(client, learner, queryRef(request.query))),
   }));
+
+  app.get<{ Querystring: { id: string; revision: string } }>(prefix + "/refs/file", {
+    schema: { querystring: object({ id, revision: textRevision }) },
+  }, async (request, reply) => {
+    const file = await read((client) =>
+      sourceFile(client, learner, request.query.id, integer(request.query.revision)));
+    const filename = encodeURIComponent(file.filename).replace(/[!'()*]/g, (character) =>
+      "%" + character.charCodeAt(0).toString(16));
+    return reply.type(file.media_type)
+      .header("content-disposition", `attachment; filename*=UTF-8''${filename}`)
+      .header("x-content-type-options", "nosniff")
+      .send(file.original);
+  });
+
+  app.post<{ Body: Pick<StudyGraph, "mode" | "title" | "goal" | "origin_ref"> }>(prefix + "/graphs", {
+    schema: { body: object({
+      mode: { enum: ["textbook", "goal"] }, title: { ...id, pattern: "\\S" },
+      goal: nonEmptyMarkdown, origin_ref: ref,
+    }, ["mode", "title", "goal"]) },
+  }, async (request, reply) => {
+    const data = await write(request, (client) => createGraph(client, learner, request.body));
+    return reply.code(201).send({ data });
+  });
+
+  app.post<{ Params: { id: string } }>(prefix + "/graphs/:id/sources", { schema: nodeParam }, async (request, reply) => {
+    const upload = await readUpload(request);
+    const fingerprint = {
+      filename: upload.filename, mediaType: upload.mediaType, purpose: upload.purpose,
+      sha256: createHash("sha256").update(upload.bytes).digest("hex"),
+    };
+    const data = await idempotent(pool, learner, request,
+      (client) => storeMaterial(client, learner, request.params.id, upload), fingerprint);
+    return reply.code(201).send({ data });
+  });
+
+  app.post<{ Params: { id: string }; Body: PlanInput }>(prefix + "/graphs/:id/plans", {
+    schema: { ...nodeParam, body: object({
+      intent: { const: "full" },
+      source_refs: { ...refs, minItems: 1, maxItems: 12 },
+      scope: object({
+        kind: { enum: ["all", "selected"] },
+        section_ids: { type: "array", minItems: 1, maxItems: 240, items: id },
+      }, ["kind"]),
+      assessment_md: markdown,
+    }, ["intent", "source_refs"]) },
+  }, async (request, reply) => {
+    const data = await write(request, (client) => enqueueTextbook(client, learner, request.params.id, request.body));
+    return reply.code(202).send({ data });
+  });
 
   app.post<{ Body: { node_id: string; expected_focus_revision: number | null; checkpoint?: Checkpoint } }>(
     prefix + "/focus/start", {
@@ -247,7 +334,9 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
   }));
 
   app.post<{ Params: { id: string } }>(prefix + "/jobs/:id/retry", { schema: nodeParam }, async (request, reply) => {
-    const data = await write(request, (client) => retryJob(client, learner, request.params.id));
+    const parsed = retryBody.safeParse(request.body);
+    if (!parsed.success) throw new ApiError(422, "INVALID_INPUT", "重试参数不符合接口要求");
+    const data = await write(request, (client) => retryJob(client, learner, request.params.id, parsed.data?.source_refs));
     return reply.code(202).send({ data });
   });
 

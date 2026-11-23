@@ -1,8 +1,11 @@
-import { fixture } from "./fixtures.ts";
+import { fixture, miniTextbook } from "./fixtures.ts";
+import { textSections } from "./materials.ts";
 import { ApiError, canonicalJson, hasText, isObject, versionRef } from "./model.ts";
-import type { Ref, ResumeRequest, ResumeResponse } from "./model.ts";
+import type { Ref, ResumeRequest, ResumeResponse, TextbookRequest } from "./model.ts";
+import type { TextbookPlan } from "./plan-validation.ts";
 
 export type ResumeProvider = (request: ResumeRequest) => Promise<unknown>;
+export type TextbookProvider = (request: TextbookRequest) => Promise<unknown>;
 
 export function parseResumeResponse(request: ResumeRequest, raw: unknown): ResumeResponse {
   const invalid = () => new ApiError(502, "WORKFLOW_INVALID", "续学任务返回了无法采用的结果");
@@ -67,13 +70,29 @@ export function createResumeProvider(env: NodeJS.ProcessEnv): ResumeProvider {
   if (mode === "mock") return mockResume;
   if (mode !== "agentarts") throw new Error("WORKFLOW_MODE must be mock or agentarts");
 
-  const url = env.AGENTARTS_RESUME_URL;
-  const auth = env.AGENTARTS_RESUME_AUTH_VALUE;
+  return createAgentArtsCaller(env, "RESUME");
+}
+
+export function createTextbookProvider(env: NodeJS.ProcessEnv): TextbookProvider {
+  const mode = env.TEXTBOOK_WORKFLOW_MODE ?? env.WORKFLOW_MODE ?? "mock";
+  if (mode === "mock") return mockTextbook;
+  if (mode !== "agentarts") throw new Error("TEXTBOOK_WORKFLOW_MODE must be mock or agentarts");
+  if (!env.AGENTARTS_TEXTBOOK_URL || !env.AGENTARTS_TEXTBOOK_AUTH_VALUE) {
+    return async () => { throw new ApiError(502, "WORKFLOW_UNAVAILABLE", "教材编排的 AgentArts 部署尚未配置"); };
+  }
+  return createAgentArtsCaller(env, "TEXTBOOK");
+}
+
+function createAgentArtsCaller<Request extends { request_id: string }>(
+  env: NodeJS.ProcessEnv, workflow: "RESUME" | "TEXTBOOK",
+): (request: Request) => Promise<unknown> {
+  const url = env[`AGENTARTS_${workflow}_URL`];
+  const auth = env[`AGENTARTS_${workflow}_AUTH_VALUE`];
   if (!url || !auth || new URL(url).protocol !== "https:") {
     throw new Error("AgentArts mode requires an HTTPS deployment URL and an auth value");
   }
-  const authHeader = env.AGENTARTS_RESUME_AUTH_HEADER ?? "Authorization";
-  const resultPath = (env.AGENTARTS_RESUME_RESULT_PATH || "result_json").split(".");
+  const authHeader = env[`AGENTARTS_${workflow}_AUTH_HEADER`] ?? "Authorization";
+  const resultPath = (env[`AGENTARTS_${workflow}_RESULT_PATH`] || "result_json").split(".");
   return async (request) => {
     const signal = AbortSignal.timeout(30_000);
     try {
@@ -95,10 +114,80 @@ export function createResumeProvider(env: NodeJS.ProcessEnv): ResumeProvider {
         body,
       );
     } catch (error) {
-      if (signal.aborted) throw new ApiError(504, "WORKFLOW_TIMEOUT", "续学任务超时，可以重试");
+      if (signal.aborted) throw new ApiError(504, "WORKFLOW_TIMEOUT", "教学任务超时，可以重试");
       if (error instanceof SyntaxError) throw new ApiError(502, "WORKFLOW_INVALID", "AgentArts 响应不是有效 JSON");
       if (error instanceof ApiError) throw error;
       throw new ApiError(502, "WORKFLOW_UNAVAILABLE", "无法连接 AgentArts");
     }
   };
 }
+
+const miniSections = textSections(miniTextbook, true);
+
+function localPlan(request: TextbookRequest): TextbookPlan {
+  const { sections } = request.input;
+  const original = miniSections.every((entry) =>
+    sections.some((section) => section.title === entry.title && section.text_md === entry.text_md));
+  if (original && sections.length === miniSections.length) {
+    const sample = fixture.workflows.textbook_plan;
+    const plan = structuredClone(sample.expected.result);
+    const byTitle = new Map(sections.map((section) => [section.title, section]));
+    const sourceRefs = (refs: Ref[]) => refs.map((ref) =>
+      byTitle.get(ref.locator!.section!)!.source_ref as TextbookPlan["nodes"][number]["source_refs"][number]);
+    for (const node of plan.nodes) {
+      node.source_refs = sourceRefs(node.source_refs);
+      node.reading.source_refs = sourceRefs(node.reading.source_refs);
+      for (const exercise of node.activities) exercise.source_refs = sourceRefs(exercise.source_refs);
+    }
+    for (const coverage of plan.coverage) {
+      const title = sample.request.input.sections.find((entry) => entry.section_id === coverage.section_id)!.title;
+      coverage.section_id = byTitle.get(title)!.section_id;
+      coverage.source_refs = sourceRefs(coverage.source_refs);
+    }
+    return plan;
+  }
+
+  const nodes = sections.map((section, index): TextbookPlan["nodes"][number] => {
+    const source = section.source_ref as TextbookPlan["nodes"][number]["source_refs"][number];
+    const excerpt = section.text_md.slice(0, 400);
+    return {
+      temp_id: `unit_${index + 1}`, kind: "mainline", title: section.title,
+      objectives: [{ id: "obj_explain", text: "能引用原文说明本节的核心内容。" }],
+      reading: {
+        intro_md: "（本地联调）打开原文，找出关键表述。",
+        steps: ["先读本节，再用自己的话复述。"],
+        key_points: [excerpt], source_refs: [source],
+      },
+      activities: [{
+        id: "act_explain", kind: "checkpoint", objective_ids: ["obj_explain"],
+        prompt_md: "选一处原文并用自己的话说明它在讲什么。",
+        solution_md: excerpt, source_refs: [source],
+      }],
+      source_refs: [source],
+    };
+  });
+  const nodeIds = nodes.map(({ temp_id }) => temp_id);
+  return {
+    nodes, routes: [
+      { kind: "full", title: "教材全书", node_ids: nodeIds, counted_node_ids: nodeIds, edges: [] },
+      { kind: "core", title: "本地联调核心路线", node_ids: nodeIds.slice(0, 1), counted_node_ids: nodeIds.slice(0, 1), edges: [] },
+    ],
+    coverage: sections.map((section, index) => ({
+      section_id: section.section_id, node_ids: [nodeIds[index]],
+      disposition: "taught", source_refs: nodes[index].source_refs,
+    })),
+    practice_alignment: nodeIds.map((id) => ({
+      activity_id: "act_explain", node_id: id, objective_ids: ["obj_explain"], check: "联调样例引用本节原文。",
+    })),
+    reuse: [], verification: { coverage: "pass", prerequisites: "pass", activities: "pass", issues: [] },
+  };
+}
+
+export const mockTextbook: TextbookProvider = async (request) => ({
+  schema_version: request.schema_version,
+  workflow: request.workflow,
+  request_id: request.request_id,
+  outcome: "ok",
+  result: localPlan(request),
+  issues: [],
+});

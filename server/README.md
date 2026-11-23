@@ -1,6 +1,6 @@
 # Cube.Cute 应用后端
 
-B1 提供 PostgreSQL 持久化与 Fastify API。可用自编短教材联调「在 A 学习 → 浏览并引用 B → 开支线 S → 返回 A → 回查 S 原文」。
+应用后端使用 PostgreSQL 与 Fastify。可联调「浏览并引用 B → 开支线 S → 返回 A → 回查 S 原文」，也可从上传自编短教材开始，后台生成并发布全书和核心路线。
 
 ## 本地启动
 
@@ -31,13 +31,33 @@ API 默认监听 `http://127.0.0.1:3000/api/v1`。本轮使用服务端配置的
 
 上表路径相对于 `/api/v1`。焦点写入带 `expected_focus_revision`，记录更新另带 `base_revision`。收到 `FOCUS_CHANGED` 或 `REVISION_CONFLICT` 时，重新读取工作台或记录列表后再让用户提交。
 
+## 初次教材导入
+
+1. 向 `POST /graphs` 提交 `mode: "textbook"`、`title`、`goal`，读取 `data.graph.id`。
+2. 向 `POST /graphs/:id/sources` 以 multipart 上传 [网络短教材](../study-agent-backend/docs/development/fixtures/network-mini-textbook.md)。原件放在 `file` 字段，默认用途是 `textbook`。响应提供 `source_ref` 和 `parse_status`。
+3. 向 `POST /graphs/:id/plans` 提交 `{ "intent": "full", "source_refs": [...] }`，将上一步的文件版本引用放进 `source_refs`。任务会从后台解析、编排、验收到发布，轮询 `GET /jobs/:id` 可以看到阶段和结果。
+4. 成功后用 `GET /workspace?graph_id=...` 读取全书和核心路线。节点原文引用可送到 `GET /refs`，响应含摘录和原件下载路径。Markdown 使用小节和行号，PDF 使用物理页码，若有印刷页标也会保存。
+
+要验收完全丢失一节的情况，删除短教材里的「缓存与 TTL」小节，并在步骤 3 明确传入预期范围。
+
+```json
+{
+  "kind": "all",
+  "section_ids": ["DNS 查询和记录", "缓存与 TTL", "HTTP 请求与响应"]
+}
+```
+
+将上面的对象作为 `scope`。仅凭收到的原件可以识别空小节和无文字层的 PDF 页，已从文件消失的标题需要预期范围才能查出。编排缺件时任务返回 `needs_source` 及具体小节。重新上传完整原件后，向 `POST /jobs/:id/retry` 提交新的 `source_refs`，后端保留原范围并创建新任务。普通网络重试沿用原请求键和原输入。
+
+文件支持带文字层的 PDF、UTF-8 Markdown 和纯文本，单文件上限为 12 MiB。PDF 空页或无法提取文字的页会给出待补件状态。当前导入入口覆盖首次全书编排，限时路线和原图补教材仍待接入。
+
 ## 教学工作流
 
 `WORKFLOW_MODE=mock` 是默认联调模式。普通问答和核查返回明确标记的联调答复。支线续学使用同一份响应校验，对共享样例中两份支线成果返回不同解释和对应版本引用。
 
 教学负责人提供已发布的 `resume_branch` 部署后，可设置 `WORKFLOW_MODE=agentarts`、`AGENTARTS_RESUME_URL` 和 `AGENTARTS_RESUME_AUTH_VALUE`。默认认证头为 `Authorization`，认证值填部署要求的完整值。请求以 `inputs.payload_json` 传入快照，默认从 JSON 响应的 `result_json` 读取结果。若部署返回嵌套字段，可设置点分隔的 `AGENTARTS_RESUME_RESULT_PATH`。后端以同一个请求 ID 校验结果和出处。 [AgentArts 调用说明](https://support.huaweicloud.com/bestpractice-agentarts/agentarts_06_0022.html)
 
-本轮已验证 PostgreSQL 和 mock 续学。真实 AgentArts 接入仍需已发布部署的调用参数和一次实际运行记录。教材上传及编排落库在 B2 开发。
+教材编排可用 `TEXTBOOK_WORKFLOW_MODE` 单独切换。使用 `agentarts` 时设置 `AGENTARTS_TEXTBOOK_URL`、`AGENTARTS_TEXTBOOK_AUTH_VALUE` 与所需的 `AGENTARTS_TEXTBOOK_RESULT_PATH`。本地 mock 对仓库网络短教材使用已知编排样例，对其他原件只生成基于原文的联调节点。两段真实调用仍需已发布部署的调用参数和实际运行记录。
 
 ## 复跑检查
 
@@ -46,6 +66,9 @@ API 默认监听 `http://127.0.0.1:3000/api/v1`。本轮使用服务端配置的
 ```powershell
 npm.cmd run typecheck
 npm.cmd run test:b1
+npm.cmd run test:b2
 ```
 
 测试覆盖 A/B/S 焦点和出处、重复请求、焦点及记录版本冲突、重启后执行已排队任务、两种支线成果、无效工作流输出重试和 worker 中断后接管。临时 schema 在测试退出时移除。
+
+B2 通过真实 HTTP 和 PostgreSQL 检查 B1 数据迁移、原件回查、缺节和补件、四类非法工作流结果、并发只发布一份路线，以及 PDF 页码和无文字层状态。

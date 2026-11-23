@@ -5,15 +5,18 @@ import { database, getFocus, putVersion, transaction } from "./db.ts";
 import { fixture, miniTextbook } from "./fixtures.ts";
 
 export async function migrate(pool: Pool): Promise<void> {
-  const version = "001-b1";
-  const sql = await readFile(new URL("../migrations/001-b1.sql", import.meta.url), "utf8");
+  const versions = ["001-b1", "002-textbook-import"];
   await transaction(pool, async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(1721001)");
     await client.query("CREATE TABLE IF NOT EXISTS schema_migrations (version text PRIMARY KEY)");
-    const applied = await client.query("SELECT 1 FROM schema_migrations WHERE version = $1", [version]);
-    if (applied.rowCount) return;
-    await client.query(sql);
-    await client.query("INSERT INTO schema_migrations VALUES ($1)", [version]);
+    const { rows } = await client.query<{ version: string }>("SELECT version FROM schema_migrations");
+    const applied = new Set(rows.map(({ version }) => version));
+    for (const version of versions) {
+      if (applied.has(version)) continue;
+      const sql = await readFile(new URL(`../migrations/${version}.sql`, import.meta.url), "utf8");
+      await client.query(sql);
+      await client.query("INSERT INTO schema_migrations VALUES ($1)", [version]);
+    }
   });
 }
 
@@ -51,7 +54,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     if (action === "migrate") {
       await migrate(pool);
-      console.log("B1 migrations applied");
+      console.log("Migrations applied");
     } else if (action === "seed") {
       await seed(pool, process.env.DEV_LEARNER_ID ?? "demo");
       console.log("B1 demo seeded");

@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import type { Focus, ResumeRequest, Source, StudyNode, StudyRecord, StudyRoute } from "./model.ts";
+import type { TextbookPlan } from "./plan-validation.ts";
 
 interface Sample {
   sources: Source[];
@@ -13,6 +14,10 @@ interface Sample {
   };
   workflows: {
     resume_branch: ResumeFixture & { alternate: ResumeFixture };
+    textbook_plan: {
+      request: { input: { sections: { section_id: string; title: string }[] } };
+      expected: { result: TextbookPlan };
+    };
   };
 }
 

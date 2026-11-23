@@ -75,6 +75,62 @@ export interface Source extends Versioned {
   content_md?: string;
   example_file?: string;
   url?: string;
+  title?: string;
+  media_type?: string;
+}
+
+export interface StudyGraph {
+  id: string;
+  mode: "textbook" | "goal";
+  title: string;
+  goal: string;
+  status: "preparing" | "sparse" | "ready";
+  origin_ref?: Ref;
+}
+
+export interface MaterialSection {
+  section_id: string;
+  title: string;
+  text_md: string;
+  page?: number;
+  label?: string;
+  line_start?: number;
+  line_end?: number;
+  issue?: string;
+}
+
+export interface TextbookRequest {
+  schema_version: "1.0";
+  workflow: "textbook_plan";
+  request_id: string;
+  input: {
+    goal: string;
+    intent: "full";
+    scope: { kind: "all" | "selected"; section_ids: string[] };
+    sections: { section_id: string; title: string; source_ref: Ref; text_md: string }[];
+    assessment_refs: Ref[];
+    assessment_md?: string;
+    existing_nodes: [];
+    source_catalog: Source[];
+  };
+}
+
+export interface TextbookJobInput {
+  request_id: string;
+  goal: string;
+  intent: "full";
+  source_refs: Ref[];
+  scope?: { kind: "all" | "selected"; section_ids?: string[] };
+  assessment_md?: string;
+  prepared?: TextbookRequest;
+  preparation_issues?: TextbookIssue[];
+}
+
+export interface TextbookIssue {
+  code: string;
+  source_ref?: Ref;
+  section_id?: string;
+  message: string;
 }
 
 export interface ResumeRequest {
@@ -105,7 +161,7 @@ export type ResumeResponse =
   | { outcome: "ok"; result: ResumeResult }
   | { outcome: "needs_source" | "failed"; issues: WorkflowIssue[] };
 
-export type JobKind = "teacher_message" | "resume_branch";
+export type JobKind = "teacher_message" | "resume_branch" | "textbook_plan";
 
 export interface TeacherInput {
   focus: Focus;
@@ -114,7 +170,7 @@ export interface TeacherInput {
   intent: string;
 }
 
-export type JobInput = ResumeRequest | TeacherInput;
+export type JobInput = ResumeRequest | TeacherInput | TextbookJobInput;
 
 export class ApiError extends Error {
   readonly status: number;
