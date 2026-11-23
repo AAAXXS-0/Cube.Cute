@@ -11,11 +11,12 @@ import type { GoalJobInput, GoalRequest, JobInput, JobKind, MergeJobInput, Ref, 
 import { parseTextbookResponse } from "./plan-validation.ts";
 import type { TextbookPlan } from "./plan-validation.ts";
 import { completeTextbookPlan } from "./route-proposals.ts";
+import { publishFeedback } from "./study-feedback.ts";
 import { createGoalInput, goalPlanJob, prepareGoal, publishGoal } from "./study-goals.ts";
 import { createMergeInput, publishMerge } from "./study-merge.ts";
 import type { MergeInput } from "./study-merge.ts";
 import { mockTeacher, parseTeacherAnswer } from "./teacher-provider.ts";
-import type { TeacherProvider } from "./teacher-provider.ts";
+import type { TeacherAnswer, TeacherProvider } from "./teacher-provider.ts";
 import { createPlanInput, preparePlan } from "./textbook.ts";
 import type { PlanInput } from "./textbook.ts";
 import { mockTextbook, parseResumeResponse } from "./workflows.ts";
@@ -150,7 +151,7 @@ async function claim(pool: Pool): Promise<ClaimedJob | undefined> {
 }
 
 type JobResult =
-  | { status: "succeeded"; kind: "answer"; body: string; refs: Ref[]; nextStep?: string }
+  | { status: "succeeded"; kind: "answer"; body: string; refs: Ref[]; nextStep?: string; teacher?: TeacherAnswer }
   | { status: "succeeded"; kind: "publish"; request: TextbookRequest; plan: TextbookPlan }
   | { status: "succeeded"; kind: "limited"; plan: LimitedStudy }
   | { status: "succeeded"; kind: "goal"; request: GoalRequest; plan: GoalPlan }
@@ -161,7 +162,7 @@ async function buildResult(job: ClaimedJob, provider: ResumeProvider, teacherPro
   if (job.kind === "teacher_message") {
     const input = job.input as TeacherInput;
     const output = parseTeacherAnswer(input, await teacherProvider(structuredClone(input)));
-    return { status: "succeeded", kind: "answer", body: output.reply_md, refs: output.used_refs };
+    return { status: "succeeded", kind: "answer", body: output.reply_md, refs: output.used_refs, teacher: output };
   }
   const request = job.input as ResumeRequest;
   const output = parseResumeResponse(request, await provider(request));
@@ -268,8 +269,9 @@ async function finish(pool: Pool, job: ClaimedJob, output: JobResult): Promise<v
       };
       await putVersion(client, job.learner_id, job.graph_id, "record", answer, job.node_id);
       result = { record_ref: versionRef("record", answer), used_refs: output.refs, next_step_md: output.nextStep };
-      if (job.kind === "teacher_message") {
-        Object.assign(result, { feedback_refs: [], evidence_ids: [], suggestion_ids: [] });
+      if (output.teacher) {
+        const review = await publishFeedback(client, job.learner_id, job.input as TeacherInput, output.teacher);
+        Object.assign(result, review, { suggestion_ids: [] });
       }
     } else {
       error = output.error;

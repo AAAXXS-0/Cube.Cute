@@ -1,10 +1,17 @@
 import { readFile } from "node:fs/promises";
-import type { Focus, ResumeRequest, Source, StudyGraph, StudyNode, StudyRecord, StudyRoute } from "./model.ts";
+import type { EvidenceDraft, FeedbackDraft, Focus, ResumeRequest, Source, StudyGraph, StudyNode, StudyRecord, StudyRoute } from "./model.ts";
 import type { TextbookPlan } from "./plan-validation.ts";
 import type { GoalPlan } from "./goal-provider.ts";
 
 interface Sample {
   sources: Source[];
+  feedback_case: {
+    submitted: StudyRecord;
+    revised_after_hint: StudyRecord;
+    independent_attempt: StudyRecord;
+    evidence: EvidenceDraft;
+    teacher_output: { reply_md: string; feedback: FeedbackDraft[] };
+  };
   textbook_flow: {
     graph: StudyGraph;
     nodes: StudyNode[];

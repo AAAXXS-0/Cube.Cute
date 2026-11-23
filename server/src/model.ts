@@ -45,7 +45,7 @@ export interface StudyNode extends Versioned {
   title: string;
   objectives: { id: string; text: string }[];
   reading: unknown;
-  activities: { id: string }[];
+  activities: { id: string; objective_ids?: string[]; prompt_md?: string }[];
   source_refs: Ref[];
   origin_node_ref?: Ref;
   origin_refs?: Ref[];
@@ -78,6 +78,36 @@ export interface StudyRecord extends Versioned {
   refs: Ref[];
   created_at: string;
   state?: "draft";
+  independence?: Independence;
+}
+
+export type Independence = "unaided" | "with_reference" | "with_hint";
+
+export interface FeedbackDraft {
+  target_record_ref: Ref;
+  category: "supplement" | "misunderstanding" | "error";
+  severity: "low" | "medium" | "high";
+  anchor_quote?: string;
+  hint_md: string;
+  explanation_md?: string;
+  refs: Ref[];
+}
+
+export interface EvidenceDraft {
+  target_node_ref: Ref;
+  objective_id: string;
+  record_ref: Ref;
+  independence: Independence;
+  demonstrated: string;
+  assessment_md: string;
+}
+
+export interface ReviewSnapshot {
+  target: StudyRecord;
+  node: StudyNode;
+  prior_feedback: (FeedbackDraft & { feedback_ref: Ref })[];
+  assessment_targets: { target_node_ref: Ref; objective_ids: string[] }[];
+  independence: Independence;
 }
 
 export interface Source extends Versioned {
@@ -190,6 +220,7 @@ export interface TeacherInput {
   intent: string;
   context_records?: StudyRecord[];
   reference_materials?: { ref: Ref; document: Versioned }[];
+  review?: ReviewSnapshot;
 }
 
 export interface GoalRequest {

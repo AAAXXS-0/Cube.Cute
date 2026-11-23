@@ -1,12 +1,76 @@
+import { z } from "zod";
+import { fixture } from "./fixtures.ts";
 import { ApiError, canonicalJson, hasText, isObject, versionRef } from "./model.ts";
-import type { Ref, TeacherInput } from "./model.ts";
+import type { EvidenceDraft, FeedbackDraft, Ref, TeacherInput } from "./model.ts";
+import { independenceLevels } from "./study-feedback.ts";
 import { jsonTeachingProvider } from "./teaching-http.ts";
 
 export type TeacherProvider = (request: TeacherInput) => Promise<unknown>;
 
+export interface TeacherAnswer {
+  reply_md: string;
+  used_refs: Ref[];
+  feedback: FeedbackDraft[];
+  evidence: EvidenceDraft[];
+  resolved_feedback_refs: Ref[];
+}
+
+function referenceKey(ref: unknown): string {
+  return canonicalJson(ref);
+}
+
+function answerRefs(input: TeacherInput): Ref[] {
+  return [
+    versionRef("record", input.record), ...input.record.refs,
+    ...(input.context_records ?? []).map((record) => versionRef("record", record)),
+    ...(input.reference_materials ?? []).map(({ ref }) => ref),
+    ...(input.review ? [versionRef("record", input.review.target), ...input.review.prior_feedback.map(
+      ({ feedback_ref }) => feedback_ref,
+    )] : []),
+  ];
+}
+
 export const mockTeacher: TeacherProvider = async (request) => {
-  const { intent, record, context_records } = request;
+  const { intent, record, context_records, review } = request;
   const refs = [versionRef("record", record), ...record.refs];
+  if (intent === "check" && review) {
+    const sample = fixture.feedback_case;
+    const target = review.target;
+    const targetRef = versionRef("record", target);
+    const allowed = answerRefs(request);
+    const citedSource = allowed.find((ref) => ref.kind === "source");
+    if (target.body_md === sample.submitted.body_md && citedSource) {
+      const isAllowed = (ref: Ref) => allowed.some((known) => referenceKey(known) === referenceKey(ref));
+      return {
+        reply_md: "（本地联调）" + sample.teacher_output.reply_md,
+        used_refs: [targetRef, citedSource],
+        feedback: sample.teacher_output.feedback.map((item) => ({
+          ...item, target_record_ref: targetRef,
+          refs: item.refs.every(isAllowed) ? item.refs : [citedSource],
+        })),
+      };
+    }
+    if (target.body_md === sample.revised_after_hint.body_md && review.prior_feedback.length) {
+      const knownAnchors = new Set(sample.teacher_output.feedback.map(({ anchor_quote }) => anchor_quote));
+      return {
+        reply_md: "（本地联调）修订已区分缓存取得、权威更新和缓存到期三个时刻。",
+        used_refs: [targetRef],
+        resolved_feedback_refs: review.prior_feedback.filter(({ anchor_quote }) => knownAnchors.has(anchor_quote))
+          .map(({ feedback_ref }) => feedback_ref),
+      };
+    }
+    const activity = review.assessment_targets.find(({ objective_ids }) => objective_ids.includes(sample.evidence.objective_id));
+    if (activity && target.body_md === sample.independent_attempt.body_md) {
+      return {
+        reply_md: "（本地联调）你算出了到期时刻，并说明了旧答案成立的条件。",
+        used_refs: [targetRef],
+        evidence: [{
+          ...sample.evidence, target_node_ref: activity.target_node_ref, record_ref: targetRef,
+          independence: review.independence,
+        }],
+      };
+    }
+  }
   const previous = context_records?.[0];
   if (intent === "ask" && previous) {
     const excerpt = previous.body_md.replace(/\s+/g, " ").trim().slice(0, 180);
@@ -26,22 +90,81 @@ export const mockTeacher: TeacherProvider = async (request) => {
 export function createTeacherProvider(env: NodeJS.ProcessEnv): TeacherProvider {
   const endpoint = env.TEACHER_PROVIDER_URL;
   if (!endpoint) return mockTeacher;
-  const ask = jsonTeachingProvider<TeacherInput>(endpoint, env.TEACHER_PROVIDER_AUTH_VALUE, "Teacher 问答");
-  return (request) => request.intent === "ask" ? ask(request) : mockTeacher(request);
+  const teach = jsonTeachingProvider<TeacherInput>(endpoint, env.TEACHER_PROVIDER_AUTH_VALUE, "Teacher");
+  return (request) => request.intent === "ask" || (request.intent === "check" && request.review)
+    ? teach(request) : mockTeacher(request);
 }
 
-export function parseTeacherAnswer(input: TeacherInput, raw: unknown): { reply_md: string; used_refs: Ref[] } {
+const text = z.string().max(40_000).regex(/\S/);
+const ref = z.strictObject({
+  kind: z.enum(["node", "record", "route", "source", "exam_item"]),
+  id: z.string().min(1).max(200),
+  revision: z.number().int().min(1),
+  locator: z.record(z.string(), z.unknown()).optional(),
+});
+const feedbackItems = z.array(z.object({
+  target_record_ref: ref,
+  category: z.enum(["supplement", "misunderstanding", "error"]),
+  severity: z.enum(["low", "medium", "high"]),
+  anchor_quote: text.optional(),
+  hint_md: text,
+  explanation_md: text.optional(),
+  refs: z.array(ref).max(30),
+})).max(30);
+const evidenceItems = z.array(z.object({
+  target_node_ref: ref,
+  objective_id: z.string().min(1).max(200),
+  record_ref: ref,
+  independence: z.enum(independenceLevels),
+  demonstrated: text,
+  assessment_md: text,
+})).max(30);
+
+export function parseTeacherAnswer(input: TeacherInput, raw: unknown): TeacherAnswer {
   if (!isObject(raw) || !hasText(raw.reply_md) || raw.reply_md.length > 40_000 ||
     !Array.isArray(raw.used_refs) || raw.used_refs.length > 60) {
     throw new ApiError(502, "WORKFLOW_INVALID", "Teacher 答复结构不合法");
   }
-  const allowed = new Set([
-    versionRef("record", input.record), ...input.record.refs,
-    ...(input.context_records ?? []).map((record) => versionRef("record", record)),
-  ].map(canonicalJson));
-  if (!raw.used_refs.every((ref) => allowed.has(canonicalJson(ref)))) {
+  const allowed = new Set(answerRefs(input).map(referenceKey));
+  if (!raw.used_refs.every((ref) => allowed.has(referenceKey(ref)))) {
     throw new ApiError(502, "WORKFLOW_INVALID", "Teacher 使用了本次任务范围之外的引用");
   }
+  const feedback = feedbackItems.safeParse(raw.feedback ?? []);
+  const evidence = evidenceItems.safeParse(raw.evidence ?? []);
+  const resolutions = z.array(ref).max(30).safeParse(raw.resolved_feedback_refs ?? []);
+  if (!feedback.success || !evidence.success || !resolutions.success) {
+    throw new ApiError(502, "WORKFLOW_INVALID", "Teacher 核查或掌握证据的字段不合法");
+  }
+  const review = input.review;
+  if ((!review || input.intent !== "check") && (feedback.data.length || evidence.data.length || resolutions.data.length)) {
+    throw new ApiError(502, "WORKFLOW_INVALID", "本次任务没有指定可核查的表达");
+  }
+  if (review) {
+    const targetKey = referenceKey(versionRef("record", review.target));
+    for (const item of feedback.data) {
+      if (referenceKey(item.target_record_ref) !== targetKey ||
+        (item.anchor_quote && !review.target.body_md.includes(item.anchor_quote)) ||
+        item.refs.some((ref) => !allowed.has(referenceKey(ref)))) {
+        throw new ApiError(502, "WORKFLOW_INVALID", "反馈引用不属于本次核查的表达版本或出处");
+      }
+    }
+    const prior = new Set(review.prior_feedback.map(({ feedback_ref }) => referenceKey(feedback_ref)));
+    if (resolutions.data.some((ref) => !prior.has(referenceKey(ref)))) {
+      throw new ApiError(502, "WORKFLOW_INVALID", "修正指向未交给 Teacher 核查的反馈");
+    }
+    for (const item of evidence.data) {
+      const validTarget = review.assessment_targets.some(({ target_node_ref, objective_ids }) =>
+        referenceKey(target_node_ref) === referenceKey(item.target_node_ref) && objective_ids.includes(item.objective_id));
+      if (!validTarget || referenceKey(item.record_ref) !== targetKey ||
+        independenceLevels.indexOf(item.independence) < independenceLevels.indexOf(review.independence)) {
+        throw new ApiError(502, "WORKFLOW_INVALID", "掌握证据未对应本次独立表现和有效学习目标");
+      }
+    }
+  }
   const refs = raw.used_refs as Ref[];
-  return { reply_md: raw.reply_md, used_refs: [...new Map(refs.map((ref) => [canonicalJson(ref), ref])).values()] };
+  return {
+    reply_md: raw.reply_md, used_refs: [...new Map(refs.map((ref) => [referenceKey(ref), ref])).values()],
+    feedback: feedback.data as FeedbackDraft[], evidence: evidence.data as EvidenceDraft[],
+    resolved_feedback_refs: resolutions.data as Ref[],
+  };
 }

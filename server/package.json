@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit",
     "test:b1": "node --env-file-if-exists=.env --test test/b1.test.ts",
     "test:b2": "node --env-file-if-exists=.env --test test/b2.test.ts",
-    "test:goal": "node --env-file-if-exists=.env --test test/goal.test.ts"
+    "test:goal": "node --env-file-if-exists=.env --test test/goal.test.ts",
+    "test:feedback": "node --env-file-if-exists=.env --test test/feedback.test.ts"
   },
   "dependencies": {
     "@fastify/multipart": "^9.4.0",

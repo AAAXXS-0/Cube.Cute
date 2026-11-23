@@ -18,6 +18,7 @@ import type { Checkpoint, Focus, Locator, Ref, RefKind, StudyGraph } from "./mod
 import { decideRouteProposal } from "./route-proposals.ts";
 import type { RouteDecision } from "./route-proposals.ts";
 import { decideCandidate, updateMilestone } from "./study-goals.ts";
+import { independenceLevels } from "./study-feedback.ts";
 import type { MergeInput } from "./study-merge.ts";
 import { exportMarkdown } from "./study-records.ts";
 import { createGraph } from "./textbook.ts";
@@ -51,6 +52,7 @@ const recordFields = {
   ...focusRevision, kind: recordKind, body_md: markdown, refs,
   action: { type: "string", enum: ["save_draft", "save", "finish_expression"] },
 };
+const independence = { type: "string", enum: independenceLevels };
 
 const textRevision = { type: "string", pattern: "^[1-9][0-9]{0,9}$" };
 const textOffset = { type: "string", pattern: "^(0|[1-9][0-9]{0,9})$" };
@@ -361,7 +363,7 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
   });
 
   app.post<{ Params: { id: string }; Body: RecordInput }>(prefix + "/nodes/:id/records", {
-    schema: { ...nodeParam, body: object(recordFields) },
+    schema: { ...nodeParam, body: object({ ...recordFields, independence }, Object.keys(recordFields)) },
   }, async (request, reply) => {
     const data = await writeAtFocus(request, (client, current) =>
       saveRecord(client, learner, current, request.body, { nodeId: request.params.id }));
@@ -369,7 +371,9 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
   });
 
   app.patch<{ Params: { id: string }; Body: RecordInput & { base_revision: number } }>(prefix + "/records/:id", {
-    schema: { ...nodeParam, body: object({ ...recordFields, base_revision: revision }) },
+    schema: { ...nodeParam, body: object(
+      { ...recordFields, base_revision: revision, independence }, [...Object.keys(recordFields), "base_revision"],
+    ) },
   }, async (request) => ({
     data: await writeAtFocus(request, (client, current) =>
       saveRecord(client, learner, current, request.body, {

@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { checkCheckpoint, checkRefs, getFocus, getVersion, putVersion, readRef, requireNode } from "./db.ts";
 import { ApiError, canonicalJson, versionRef } from "./model.ts";
-import type { Checkpoint, Focus, Ref, ResumeRequest, StudyNode, StudyRecord, StudyRoute, TeacherInput } from "./model.ts";
+import type { Checkpoint, Focus, Independence, Ref, ResumeRequest, StudyNode, StudyRecord, StudyRoute, TeacherInput } from "./model.ts";
 import { enqueue, publicJobColumns } from "./jobs.ts";
 import { readGoalState } from "./study-goals.ts";
+import { isExpression, readFeedbackState, reviewContext } from "./study-feedback.ts";
 import { searchStudyRecords } from "./study-records.ts";
 
 export const learnerRecordKinds = ["note", "explanation", "exercise"] as const;
@@ -67,6 +68,7 @@ export interface RecordInput {
   refs: Ref[];
   action: "save_draft" | "save" | "finish_expression";
   expected_focus_revision: number;
+  independence?: Independence;
 }
 
 function newRecord(focus: Focus, kind: string, body: string, refs: Ref[]): StudyRecord {
@@ -87,8 +89,13 @@ export async function saveRecord(
   target: { nodeId: string } | { recordId: string; baseRevision: number },
 ) {
   const focus = requireCurrent(current, "nodeId" in target ? target.nodeId : undefined);
+  if (input.independence && input.kind !== "exercise") {
+    throw new ApiError(422, "INVALID_INPUT", "独立程度只用于练习作答");
+  }
   await checkRefs(client, learner, input.refs);
   let record = newRecord(focus, input.kind, input.body_md, input.refs);
+  record.independence = input.independence;
+  let reusesVersion = false;
   if ("recordId" in target) {
     const previous = await getVersion<StudyRecord>(client, learner, "record", target.recordId);
     if (!previous || !learnerRecordKinds.some((kind) => kind === previous.kind)) {
@@ -100,17 +107,32 @@ export async function saveRecord(
         record_ref: versionRef("record", previous),
       });
     }
-    record = { ...record, id: previous.id, revision: previous.revision + 1 };
+    if (input.kind === "exercise" && previous.kind === "exercise") {
+      record.independence ??= previous.independence;
+    }
+    reusesVersion = input.action === "finish_expression" && previous.state !== "draft" &&
+      previous.kind === record.kind && previous.body_md === record.body_md &&
+      previous.independence === record.independence && canonicalJson(previous.refs) === canonicalJson(record.refs);
+    record = reusesVersion ? previous : { ...record, id: previous.id, revision: previous.revision + 1 };
   }
   if (input.action === "save_draft") record.state = "draft";
-  await putVersion(client, learner, focus.graph_id, "record", record, focus.node_id);
+  if (!reusesVersion) await putVersion(client, learner, focus.graph_id, "record", record, focus.node_id);
   const recordRef = versionRef("record", record);
   if (input.action !== "finish_expression") return { record_ref: recordRef };
 
-  const node = await requireNode(client, learner, focus.node_id);
+  const { rows } = await client.query<{ job_id: string }>(
+    "SELECT job_id FROM expression_checks WHERE learner_id = $1 AND record_id = $2 AND record_revision = $3",
+    [learner, record.id, record.revision],
+  );
+  if (rows[0]) return { record_ref: recordRef, job_id: rows[0].job_id };
+  const context = await reviewContext(client, learner, record);
   const jobId = await enqueue(client, learner, "teacher_message", focus, {
-    focus, focus_node: node, record, intent: "check",
+    ...context, focus, focus_node: context.review.node, record, intent: "check",
   });
+  await client.query(
+    "INSERT INTO expression_checks (learner_id, record_id, record_revision, job_id) VALUES ($1, $2, $3, $4)",
+    [learner, record.id, record.revision, jobId],
+  );
   return { record_ref: recordRef, job_id: jobId };
 }
 
@@ -124,8 +146,14 @@ export async function askTeacher(
   const question = newRecord(focus, "question", body, refs);
   await putVersion(client, learner, focus.graph_id, "record", question, focus.node_id);
   const contextRecords = intent === "ask" ? await searchStudyRecords(client, learner, focus.graph_id, body) : [];
+  const selected = intent === "check" ? referenceMaterials.find(({ ref, document }) =>
+    ref.kind === "record" && isExpression(document as StudyRecord)) : undefined;
+  const review = selected ? await reviewContext(client, learner, selected.document as StudyRecord) : undefined;
+  const combined = [...new Map([...referenceMaterials, ...(review?.reference_materials ?? [])]
+    .map((entry) => [canonicalJson(entry.ref), entry])).values()];
   const input: TeacherInput = {
-    focus, focus_node: node, record: question, intent, context_records: contextRecords, reference_materials: referenceMaterials,
+    focus, focus_node: node, record: question, intent, context_records: contextRecords,
+    reference_materials: combined, review: review?.review,
   };
   const jobId = await enqueue(client, learner, "teacher_message", focus, input);
   return { record_ref: versionRef("record", question), job_id: jobId };
@@ -322,5 +350,6 @@ export async function nodeHistory(client: PoolClient, learner: string, nodeId: s
     records: page.map(({ document }) => document),
     next_cursor: rows.length > pageSize ? page.at(-1)?.id : null,
     return_events: returnEvents,
+    ...await readFeedbackState(client, learner, nodeId),
   };
 }
