@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import type { EvidenceDraft, FeedbackDraft, Focus, ResumeRequest, Source, StudyGraph, StudyNode, StudyRecord, StudyRoute } from "./model.ts";
+import type { EvidenceDraft, FeedbackDraft, Focus, RelatedDraft, RelatedSuggestion, ResumeRequest, Source, StudyGraph, StudyNode, StudyRecord, StudyRoute } from "./model.ts";
 import type { TextbookPlan } from "./plan-validation.ts";
 import type { GoalPlan } from "./goal-provider.ts";
 
@@ -11,6 +11,10 @@ interface Sample {
     independent_attempt: StudyRecord;
     evidence: EvidenceDraft;
     teacher_output: { reply_md: string; feedback: FeedbackDraft[] };
+  };
+  keeper_case: {
+    prior_graph: StudyGraph; prior_node: StudyNode; prior_record: StudyRecord;
+    related: RelatedDraft; incorrect_variant: RelatedSuggestion;
   };
   textbook_flow: {
     graph: StudyGraph;

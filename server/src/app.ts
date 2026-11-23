@@ -6,6 +6,7 @@ import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { checkedFocus, readRef, transaction } from "./db.ts";
 import { enqueueGoal, enqueueMerge, enqueueTextbook, getJob, retryJob } from "./jobs.ts";
+import { decideRelated, readRelated } from "./keeper.ts";
 import {
   askTeacher, learnerRecordKinds, nodeHistory, openBranch, returnFromBranch,
   saveCheckpoint, saveRecord, setCompletion, startFocus, workspace,
@@ -298,6 +299,7 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
         const { decision, base_revision } = request.body;
         const suggestion = request.params.id;
         return await decideCandidate(client, learner, suggestion, decision) ??
+          await decideRelated(client, learner, suggestion, decision) ??
           decideRouteProposal(client, learner, suggestion, decision, base_revision);
       }),
     }),
@@ -332,15 +334,17 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
       saveCheckpoint(client, learner, current, request.body.checkpoint)),
   }));
 
-  app.post<{ Body: FocusInput & { message_md: string; refs: Ref[]; intent?: string } }>(prefix + "/teacher/messages", {
+  app.post<{ Body: FocusInput & { message_md: string; refs: Ref[]; intent?: string; related_suggestion_id?: string } }>(
+    prefix + "/teacher/messages", {
     schema: { body: object({
       ...focusRevision, message_md: nonEmptyMarkdown, refs,
       intent: { type: "string", enum: ["ask", "check", "practice", "suggest_next"] },
+      related_suggestion_id: id,
     }, ["expected_focus_revision", "message_md", "refs"]) },
   }, async (request, reply) => {
-    const { message_md, refs: requestRefs, intent = "ask" } = request.body;
+    const { message_md, refs: requestRefs, intent = "ask", related_suggestion_id } = request.body;
     const data = await writeAtFocus(request, (client, current) =>
-      askTeacher(client, learner, current, message_md, requestRefs, intent));
+      askTeacher(client, learner, current, message_md, requestRefs, intent, related_suggestion_id));
     return reply.code(202).send({ data });
   });
 
@@ -385,6 +389,12 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
     schema: { ...nodeParam, querystring: object({ cursor: id }, []) },
   }, async (request) => ({
     data: await read((client) => nodeHistory(client, learner, request.params.id, request.query.cursor)),
+  }));
+
+  app.get<{ Params: { id: string }; Querystring: { after?: string } }>(prefix + "/nodes/:id/related", {
+    schema: { ...nodeParam, querystring: object({ after: id }, []) },
+  }, async (request) => ({
+    data: await read((client) => readRelated(client, learner, request.params.id, request.query.after)),
   }));
 
   app.put<{ Params: { id: string }; Body: { completed: boolean } }>(prefix + "/nodes/:id/completion", {

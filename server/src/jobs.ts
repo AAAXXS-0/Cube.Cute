@@ -4,10 +4,12 @@ import type { Pool, PoolClient } from "pg";
 import { checkRefs, putVersion, transaction } from "./db.ts";
 import { mockGoal, parseGoalPlan } from "./goal-provider.ts";
 import type { GoalPlan, GoalProvider } from "./goal-provider.ts";
+import { mockKeeper, parseKeeperSuggestions, retractRelated, saveRelated } from "./keeper.ts";
+import type { KeeperProvider } from "./keeper.ts";
 import { finishLimitedStudy, planLimitedStudy } from "./limited-study.ts";
 import type { LimitedStudy } from "./limited-study.ts";
 import { ApiError, canonicalJson, versionRef } from "./model.ts";
-import type { GoalJobInput, GoalRequest, JobInput, JobKind, MergeJobInput, Ref, ResumeRequest, StudyRecord, TeacherInput, TextbookJobInput, TextbookRequest } from "./model.ts";
+import type { GoalJobInput, GoalRequest, JobInput, JobKind, KeeperInput, MergeJobInput, Ref, RelatedDraft, ResumeRequest, StudyRecord, TeacherInput, TextbookJobInput, TextbookRequest } from "./model.ts";
 import { parseTextbookResponse } from "./plan-validation.ts";
 import type { TextbookPlan } from "./plan-validation.ts";
 import { completeTextbookPlan } from "./route-proposals.ts";
@@ -35,6 +37,11 @@ interface ClaimedJob {
 }
 
 const maxClaims = 3;
+type WorkerLane = "all" | "learning" | "keeper";
+interface WorkerOptions {
+  keeper?: KeeperProvider;
+  lane?: WorkerLane;
+}
 
 export async function enqueue(
   client: PoolClient, learner: string, kind: JobKind, scope: { graph_id: string; node_id: string | null }, input: JobInput,
@@ -120,19 +127,21 @@ export async function retryJob(client: PoolClient, learner: string, id: string, 
   return getJob(client, learner, id);
 }
 
-async function claim(pool: Pool): Promise<ClaimedJob | undefined> {
+async function claim(pool: Pool, lane: WorkerLane): Promise<ClaimedJob | undefined> {
   await pool.query(
     `UPDATE jobs SET status = 'failed', stage = 'finish',
        error = '{"code":"WORKFLOW_INTERRUPTED","message":"任务多次中断，可以重试"}',
        lease_token = NULL, lease_until = NULL, updated_at = now()
-     WHERE status = 'running' AND lease_until <= now() AND attempts >= $1`,
-    [maxClaims],
+     WHERE status = 'running' AND lease_until <= now() AND attempts >= $1
+       AND ($2::text = 'all' OR ($2 = 'keeper') = (kind = 'keeper_related'))`,
+    [maxClaims, lane],
   );
   const { rows } = await pool.query<ClaimedJob>(
     `WITH next_job AS (
        SELECT id FROM jobs
        WHERE (status = 'queued' OR (status = 'running' AND lease_until <= now()))
          AND attempts < $1
+         AND ($3::text = 'all' OR ($3 = 'keeper') = (kind = 'keeper_related'))
        ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
      )
      UPDATE jobs SET status = 'running',
@@ -140,12 +149,13 @@ async function claim(pool: Pool): Promise<ClaimedJob | undefined> {
          WHEN 'textbook_plan' THEN 'parse'
          WHEN 'goal_prepare' THEN 'prepare'
          WHEN 'manual_merge' THEN 'merge'
+         WHEN 'keeper_related' THEN 'relate'
          ELSE 'teach' END,
        attempts = attempts + 1,
        lease_token = $2, lease_until = now() + interval '90 seconds', updated_at = now()
      FROM next_job WHERE jobs.id = next_job.id
      RETURNING jobs.id, learner_id, graph_id, node_id, kind, input, lease_token`,
-    [maxClaims, randomUUID()],
+    [maxClaims, randomUUID(), lane],
   );
   return rows[0];
 }
@@ -156,6 +166,7 @@ type JobResult =
   | { status: "succeeded"; kind: "limited"; plan: LimitedStudy }
   | { status: "succeeded"; kind: "goal"; request: GoalRequest; plan: GoalPlan }
   | { status: "succeeded"; kind: "merge" }
+  | { status: "succeeded"; kind: "related"; drafts: RelatedDraft[] }
   | { status: "failed" | "needs_source"; error: object };
 
 async function buildResult(job: ClaimedJob, provider: ResumeProvider, teacherProvider: TeacherProvider): Promise<JobResult> {
@@ -259,6 +270,8 @@ async function finish(pool: Pool, job: ClaimedJob, output: JobResult): Promise<v
       result = await publishGoal(client, job, output.request, output.plan);
     } else if (output.status === "succeeded" && output.kind === "merge") {
       result = await publishMerge(client, job, job.input as MergeJobInput);
+    } else if (output.status === "succeeded" && output.kind === "related") {
+      result = await saveRelated(client, job.learner_id, job.input as KeeperInput, output.drafts);
     } else if (output.status === "succeeded") {
       if (!job.node_id) throw new Error("Missing destination node for teaching answer");
       await checkRefs(client, job.learner_id, output.refs);
@@ -270,8 +283,15 @@ async function finish(pool: Pool, job: ClaimedJob, output: JobResult): Promise<v
       await putVersion(client, job.learner_id, job.graph_id, "record", answer, job.node_id);
       result = { record_ref: versionRef("record", answer), used_refs: output.refs, next_step_md: output.nextStep };
       if (output.teacher) {
-        const review = await publishFeedback(client, job.learner_id, job.input as TeacherInput, output.teacher);
-        Object.assign(result, review, { suggestion_ids: [] });
+        const input = job.input as TeacherInput;
+        const review = await publishFeedback(client, job.learner_id, input, output.teacher);
+        const retraction = output.teacher.related_retraction;
+        const retracted = input.related_review && retraction && await retractRelated(
+          client, job.learner_id, input.related_review, retraction.correction_md, versionRef("record", answer),
+        );
+        Object.assign(result, review, {
+          suggestion_ids: [], retracted_related_ids: retracted ? [input.related_review!.id] : [],
+        });
       }
     } else {
       error = output.error;
@@ -288,8 +308,9 @@ export async function workOnce(
   pool: Pool, provider: ResumeProvider, textbookProvider = mockTextbook,
   goalProvider = mockGoal,
   teacherProvider = mockTeacher,
+  options: WorkerOptions = {},
 ): Promise<boolean> {
-  const job = await claim(pool);
+  const job = await claim(pool, options.lane ?? "all");
   if (!job) return false;
   try {
     let result: JobResult;
@@ -297,6 +318,12 @@ export async function workOnce(
       case "textbook_plan": result = await buildPlan(pool, job, textbookProvider); break;
       case "goal_prepare": result = await buildGoal(pool, job, goalProvider); break;
       case "manual_merge": result = { status: "succeeded", kind: "merge" }; break;
+      case "keeper_related": {
+        const input = job.input as KeeperInput;
+        const raw = await (options.keeper ?? mockKeeper)(structuredClone(input));
+        result = { status: "succeeded", kind: "related", drafts: parseKeeperSuggestions(input, raw) };
+        break;
+      }
       default: result = await buildResult(job, provider, teacherProvider);
     }
     await finish(pool, job, result);
@@ -314,10 +341,11 @@ export async function runWorker(
   textbookProvider = mockTextbook,
   goalProvider = mockGoal,
   teacherProvider = mockTeacher,
+  options: WorkerOptions = {},
 ): Promise<void> {
   while (!signal.aborted) {
     try {
-      if (await workOnce(pool, provider, textbookProvider, goalProvider, teacherProvider)) continue;
+      if (await workOnce(pool, provider, textbookProvider, goalProvider, teacherProvider, options)) continue;
     } catch (error) {
       report(error);
     }

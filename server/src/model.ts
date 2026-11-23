@@ -211,7 +211,7 @@ export type ResumeResponse =
   | { outcome: "ok"; result: ResumeResult }
   | { outcome: "needs_source" | "failed"; issues: WorkflowIssue[] };
 
-export type JobKind = "teacher_message" | "resume_branch" | "textbook_plan" | "goal_prepare" | "manual_merge";
+export type JobKind = "teacher_message" | "resume_branch" | "textbook_plan" | "goal_prepare" | "manual_merge" | "keeper_related";
 
 export interface TeacherInput {
   focus: Focus;
@@ -221,6 +221,7 @@ export interface TeacherInput {
   context_records?: StudyRecord[];
   reference_materials?: { ref: Ref; document: Versioned }[];
   review?: ReviewSnapshot;
+  related_review?: RelatedSuggestion;
 }
 
 export interface GoalRequest {
@@ -242,7 +243,29 @@ export interface MergeJobInput {
   records: { ref: Ref; title: string; body_md: string }[];
 }
 
-export type JobInput = ResumeRequest | TeacherInput | TextbookJobInput | GoalJobInput | MergeJobInput;
+export interface RelatedDraft {
+  target_node_ref: Ref;
+  source_ref: Ref;
+  relation_kind: "prerequisite" | "analogy" | "related";
+  reason_md: string;
+}
+
+export interface RelatedSuggestion extends RelatedDraft {
+  id: string;
+  status: "suggested" | "retracted" | "dismissed";
+  correction_md?: string;
+  review_record_ref?: Ref;
+}
+
+export interface KeeperInput {
+  target_node_ref: Ref;
+  target_node: StudyNode;
+  question: StudyRecord;
+  matches: StudyRecord[];
+  teacher_job_id: string;
+}
+
+export type JobInput = ResumeRequest | TeacherInput | TextbookJobInput | GoalJobInput | MergeJobInput | KeeperInput;
 
 export class ApiError extends Error {
   readonly status: number;

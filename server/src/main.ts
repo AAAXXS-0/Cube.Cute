@@ -2,6 +2,7 @@ import { buildApp } from "./app.ts";
 import { database } from "./db.ts";
 import { createGoalProvider } from "./goal-provider.ts";
 import { runWorker } from "./jobs.ts";
+import { createKeeperProvider } from "./keeper.ts";
 import { createTeacherProvider } from "./teacher-provider.ts";
 import { createResumeProvider, createTextbookProvider } from "./workflows.ts";
 
@@ -16,11 +17,12 @@ const provider = createResumeProvider(process.env);
 const textbookProvider = createTextbookProvider(process.env);
 const goalProvider = createGoalProvider(process.env);
 const teacherProvider = createTeacherProvider(process.env);
+const keeperProvider = createKeeperProvider(process.env);
 const pool = database();
 const learner = process.env.DEV_LEARNER_ID ?? "demo";
 const app = buildApp(pool, learner, true);
 const stop = new AbortController();
-let worker: Promise<void> | undefined;
+let worker: Promise<unknown> | undefined;
 
 app.addHook("onClose", async () => {
   stop.abort();
@@ -37,11 +39,13 @@ try {
     workflowMode, textbookMode: process.env.TEXTBOOK_WORKFLOW_MODE ?? workflowMode,
     goalMode: process.env.GOAL_PROVIDER_URL ? "configured" : "mock",
     teacherMode: process.env.TEACHER_PROVIDER_URL ? "configured" : "mock",
+    keeperMode: process.env.KEEPER_PROVIDER_URL ? "configured" : "mock",
   }, "Study API ready");
-  worker = runWorker(
-    pool, provider, stop.signal, (error) => app.log.error(error, "Job worker error"),
-    textbookProvider, goalProvider, teacherProvider,
+  const startWorker = (lane: "learning" | "keeper") => runWorker(
+    pool, provider, stop.signal, (error) => app.log.error({ err: error, lane }, "Job worker error"),
+    textbookProvider, goalProvider, teacherProvider, { lane, keeper: keeperProvider },
   );
+  worker = Promise.all([startWorker("learning"), startWorker("keeper")]);
   process.once("SIGINT", () => { void app.close(); });
   process.once("SIGTERM", () => { void app.close(); });
 } catch (error) {

@@ -5,7 +5,10 @@ import { database, getFocus, putVersion, transaction } from "./db.ts";
 import { fixture, miniTextbook } from "./fixtures.ts";
 
 export async function migrate(pool: Pool): Promise<void> {
-  const versions = ["001-b1", "002-textbook-import", "003-route-proposals", "004-goal-learning", "005-learning-feedback"];
+  const versions = [
+    "001-b1", "002-textbook-import", "003-route-proposals", "004-goal-learning",
+    "005-learning-feedback", "006-keeper-related",
+  ];
   await transaction(pool, async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(1721001)");
     await client.query("CREATE TABLE IF NOT EXISTS schema_migrations (version text PRIMARY KEY)");
@@ -51,6 +54,15 @@ export async function seed(pool: Pool, learner: string): Promise<void> {
         "INSERT INTO node_completions (learner_id, graph_id, node_id, marked_at) VALUES ($1, $2, $3, $4)",
         [learner, goal.graph.id, goal.completion_after_learning.node_id, goal.completion_after_learning.marked_at],
       );
+    }
+    const keeper = fixture.keeper_case;
+    const keeperGraph = await client.query(
+      "INSERT INTO graphs VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+      [learner, keeper.prior_graph.id, keeper.prior_graph],
+    );
+    if (keeperGraph.rowCount) {
+      await putVersion(client, learner, keeper.prior_graph.id, "node", keeper.prior_node);
+      await putVersion(client, learner, keeper.prior_graph.id, "record", keeper.prior_record, keeper.prior_record.node_id);
     }
     if (existingFocus === null) {
       await client.query("UPDATE learner_focus SET focus = $2 WHERE learner_id = $1", [learner, focus]);

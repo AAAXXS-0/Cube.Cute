@@ -4,6 +4,7 @@ import { checkCheckpoint, checkRefs, getFocus, getVersion, putVersion, readRef, 
 import { ApiError, canonicalJson, versionRef } from "./model.ts";
 import type { Checkpoint, Focus, Independence, Ref, ResumeRequest, StudyNode, StudyRecord, StudyRoute, TeacherInput } from "./model.ts";
 import { enqueue, publicJobColumns } from "./jobs.ts";
+import { relatedForReview } from "./keeper.ts";
 import { readGoalState } from "./study-goals.ts";
 import { isExpression, readFeedbackState, reviewContext } from "./study-feedback.ts";
 import { searchStudyRecords } from "./study-records.ts";
@@ -138,6 +139,7 @@ export async function saveRecord(
 
 export async function askTeacher(
   client: PoolClient, learner: string, current: Focus | null, body: string, refs: Ref[], intent: string,
+  relatedSuggestionId?: string,
 ) {
   const focus = requireCurrent(current);
   const node = await requireNode(client, learner, focus.node_id);
@@ -149,14 +151,27 @@ export async function askTeacher(
   const selected = intent === "check" ? referenceMaterials.find(({ ref, document }) =>
     ref.kind === "record" && isExpression(document as StudyRecord)) : undefined;
   const review = selected ? await reviewContext(client, learner, selected.document as StudyRecord) : undefined;
+  if (relatedSuggestionId && intent !== "check") {
+    throw new ApiError(422, "INVALID_INPUT", "复核关联提示需要核查意图");
+  }
+  const related = relatedSuggestionId ? await relatedForReview(client, learner, relatedSuggestionId) : undefined;
+  if (related) {
+    for (const ref of [related.target_node_ref, related.source_ref]) {
+      referenceMaterials.push({ ref, document: await readRef(client, learner, ref) });
+    }
+  }
   const combined = [...new Map([...referenceMaterials, ...(review?.reference_materials ?? [])]
     .map((entry) => [canonicalJson(entry.ref), entry])).values()];
   const input: TeacherInput = {
     focus, focus_node: node, record: question, intent, context_records: contextRecords,
-    reference_materials: combined, review: review?.review,
+    reference_materials: combined, review: review?.review, related_review: related,
   };
   const jobId = await enqueue(client, learner, "teacher_message", focus, input);
-  return { record_ref: versionRef("record", question), job_id: jobId };
+  const matches = intent === "ask" ? await searchStudyRecords(client, learner, focus.graph_id, body, "other_graphs") : [];
+  const relatedJobId = matches.length ? await enqueue(client, learner, "keeper_related", focus, {
+    target_node_ref: versionRef("node", node), target_node: node, question, matches, teacher_job_id: jobId,
+  }) : undefined;
+  return { record_ref: versionRef("record", question), job_id: jobId, related_job_id: relatedJobId };
 }
 
 export async function openBranch(

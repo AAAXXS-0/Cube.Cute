@@ -21,19 +21,20 @@ function queryTerms(query: string) {
 
 export async function searchStudyRecords(
   client: PoolClient, learner: string, graphId: string, query: string,
+  scope: "graph" | "other_graphs" = "graph",
 ): Promise<StudyRecord[]> {
   const { latin, han } = queryTerms(query);
   if (!latin.length && !han.length) return [];
   const { rows } = await client.query<{ document: StudyRecord }>(
     `SELECT document FROM (
        SELECT DISTINCT ON (id) document, id FROM object_revisions
-       WHERE learner_id = $1 AND graph_id = $2 AND kind = 'record'
+       WHERE learner_id = $1 AND (graph_id <> $2) = $5 AND kind = 'record'
          AND document->>'state' IS DISTINCT FROM 'draft' AND document->>'kind' = ANY($3::text[])
        ORDER BY id, revision DESC
      ) saved
      WHERE EXISTS (SELECT 1 FROM unnest($4::text[]) term WHERE strpos(lower(document->>'body_md'), term) > 0)
      ORDER BY document->>'created_at' DESC, id LIMIT 128`,
-    [learner, graphId, authoredKinds, [...latin, ...han]],
+    [learner, graphId, authoredKinds, [...latin, ...han], scope === "other_graphs"],
   );
   const matches = rows.flatMap(({ document }) => {
     const body = document.body_md.normalize("NFKC").toLowerCase();

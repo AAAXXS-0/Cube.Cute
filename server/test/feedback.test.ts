@@ -7,8 +7,9 @@ import { buildApp } from "../src/app.ts";
 import { putVersion, transaction } from "../src/db.ts";
 import { fixture } from "../src/fixtures.ts";
 import { enqueue, workOnce } from "../src/jobs.ts";
+import { mockKeeper } from "../src/keeper.ts";
 import { versionRef } from "../src/model.ts";
-import type { EvidenceDraft, FeedbackDraft, Focus, Ref, StudyRecord } from "../src/model.ts";
+import type { EvidenceDraft, FeedbackDraft, Focus, Ref, RelatedSuggestion, StudyRecord } from "../src/model.ts";
 import { migrate, seed } from "../src/setup.ts";
 import { mockTeacher } from "../src/teacher-provider.ts";
 import type { TeacherProvider } from "../src/teacher-provider.ts";
@@ -26,6 +27,8 @@ interface ReviewedJob {
     feedback_refs: Ref[];
     evidence_ids: string[];
     resolved_feedback_refs: Ref[];
+    retracted_related_ids: string[];
+    suggestion_ids: string[];
   };
   error?: { code: string; message: string };
 }
@@ -83,7 +86,8 @@ test("versioned feedback and exercise evidence over HTTP and PostgreSQL", { time
   const question = (ref: Ref) => api<{ job_id: string }>("POST", "/teacher/messages", 202, {
     intent: "check", message_md: "请重新核查所引用的保存版本。", expected_focus_revision: focus.revision, refs: [ref],
   });
-  const work = (provider: TeacherProvider = mockTeacher) => workOnce(pool, mockResume, mockTextbook, mockGoal, provider);
+  const work = (provider: TeacherProvider = mockTeacher, options?: Parameters<typeof workOnce>[5]) =>
+    workOnce(pool, mockResume, mockTextbook, mockGoal, provider, options);
   const job = (id: string) => api<ReviewedJob>("GET", "/jobs/" + id, 200);
   const history = (node: string) => api<NodeHistory>("GET", "/nodes/" + node + "/records", 200);
   const read = <T = StudyRecord>(ref: Ref) =>
@@ -214,6 +218,76 @@ test("versioned feedback and exercise evidence over HTTP and PostgreSQL", { time
     assert.deepEqual(after.feedback_resolutions, prior.feedback_resolutions);
     assert.equal(after.records.filter(({ kind }) => kind === "feedback").length,
       prior.records.filter(({ kind }) => kind === "feedback").length);
+  });
+
+  await t.test("A9 keeps the Keeper independent, on its original node, deduplicated and retractable", async () => {
+    const related = (node = "node_b", after?: string) =>
+      api<{ related: (RelatedSuggestion & { updated_at: string })[] }>("GET",
+        `/nodes/${node}/related${after ? "?after=" + encodeURIComponent(after) : ""}`, 200);
+    const ask = (refs: Ref[] = []) => api<{ job_id: string; related_job_id: string }>("POST", "/teacher/messages", 202, {
+      message_md: "能用半开区间解释 TTL 恰好到期的时点吗？", expected_focus_revision: focus.revision, refs,
+    });
+    await enter("node_b");
+    const incoming = await ask();
+    assert.ok(incoming.related_job_id);
+    const acquired = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const pending = work(mockTeacher, { lane: "keeper", keeper: async (request) => {
+      acquired.resolve();
+      await release.promise;
+      return mockKeeper(request);
+    } });
+    try {
+      await acquired.promise;
+      await work(mockTeacher, { lane: "learning" });
+      assert.equal((await job(incoming.job_id)).status, "succeeded");
+      assert.equal((await job(incoming.related_job_id)).status, "running");
+      assert.deepEqual((await related()).related, []);
+      await enter("node_c");
+    } finally {
+      release.resolve();
+      await pending;
+    }
+    const [first] = (await related()).related;
+    assert.equal(first.relation_kind, "analogy");
+    assert.deepEqual(first.source_ref, fixture.keeper_case.related.source_ref);
+    assert.equal((await read(first.source_ref)).body_md, fixture.keeper_case.prior_record.body_md);
+    assert.deepEqual((await related("node_c")).related, []);
+    assert.deepEqual((await related("node_b", first.updated_at)).related, []);
+
+    await enter("node_b");
+    const explicit = await ask([first.source_ref]);
+    await work(mockTeacher, { lane: "learning" });
+    await work(mockTeacher, { lane: "keeper" });
+    const duplicate = (await job(explicit.related_job_id)).result!.suggestion_ids[0];
+    assert.notEqual(duplicate, first.id);
+    assert.deepEqual((await related()).related.map(({ id }) => id), [first.id]);
+
+    const inappropriate = await ask();
+    await work(mockTeacher, { lane: "learning" });
+    await work(mockTeacher, { lane: "keeper", keeper: async (request) => ({
+      related: [{
+        target_node_ref: request.target_node_ref,
+        source_ref: versionRef("record", request.matches[0]),
+        relation_kind: "prerequisite", reason_md: fixture.keeper_case.incorrect_variant.reason_md,
+      }],
+    }) });
+    const wrongId = (await job(inappropriate.related_job_id)).result!.suggestion_ids[0];
+    await enter("node_c");
+    const review = await api<{ job_id: string }>("POST", "/teacher/messages", 202, {
+      intent: "check", related_suggestion_id: wrongId,
+      expected_focus_revision: focus.revision, refs: [], message_md: "这条前置关系是否准确？",
+    });
+    await work(mockTeacher, { lane: "learning" });
+    assert.deepEqual((await job(review.job_id)).result?.retracted_related_ids, [wrongId]);
+    const retracted = (await related()).related.find(({ id }) => id === wrongId)!;
+    assert.equal(retracted.status, "retracted");
+    assert.equal(retracted.correction_md, fixture.keeper_case.incorrect_variant.correction_md);
+    assert.equal((await read(retracted.review_record_ref!)).node_id, "node_c");
+    assert.equal((await read(retracted.source_ref)).revision, first.source_ref.revision);
+
+    await api("POST", `/suggestions/${first.id}/decisions`, 200, { decision: "dismiss" });
+    assert.equal((await related()).related.find(({ id }) => id === first.id)?.status, "dismissed");
   });
 });
 

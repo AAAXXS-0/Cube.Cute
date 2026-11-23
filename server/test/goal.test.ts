@@ -83,6 +83,7 @@ test("goal preparation, learner decisions and manual merges over HTTP and Postgr
   }
   const workspace = (id: string) => api<Workspace>("GET", "/workspace?graph_id=" + id, 200);
   const job = (id: string) => api<Job>("GET", "/jobs/" + id, 200);
+  const work = (provider = mockGoal) => workOnce(pool, mockResume, mockTextbook, provider, undefined, { lane: "learning" });
   const goal = (graph: StudyGraph) => api<Job>("POST", `/graphs/${graph.id}/plans`, 202, { intent: "goal", source_refs: [] });
   const decide = (id: string, decision: "adopt" | "dismiss", status = 200) =>
     api<{ node_id: string; status: string }>("POST", `/suggestions/${id}/decisions`, status, { decision });
@@ -104,7 +105,7 @@ test("goal preparation, learner decisions and manual merges over HTTP and Postgr
     const duplicate = await goal(graph);
     assert.equal(duplicate.id, queued.id);
     assert.deepEqual((await workspace(graph.id)).nodes, []);
-    await workOnce(pool, mockResume);
+    await work();
     const prepared = await job(queued.id);
     assert.equal(prepared.status, "succeeded", JSON.stringify(prepared.error));
     assert.equal(prepared.result?.kind, "goal_prepared");
@@ -162,7 +163,7 @@ test("goal preparation, learner decisions and manual merges over HTTP and Postgr
     await api("POST", merges, 422, { record_refs: notes, target_node_id: first.node_id, new_title: "矛盾输入" });
     for (const target of [{ target_node_id: second.node_id }, { new_title: "DNS 与 TTL 练习整理" }]) {
       const queued = await api<Job>("POST", merges, 202, { record_refs: notes, ...target });
-      await workOnce(pool, mockResume);
+      await work();
       const result = (await job(queued.id)).result!;
       const summary = await read<StudyRecord>(result.summary_ref!);
       assert.equal(summary.kind, "merge_summary");
@@ -176,7 +177,7 @@ test("goal preparation, learner decisions and manual merges over HTTP and Postgr
 
     const source = await upload(graph, miniTextbook);
     const plan = await api<Job>("POST", `/graphs/${graph.id}/plans`, 202, { intent: "add_textbook", source_refs: [source] });
-    await workOnce(pool, mockResume);
+    await work();
     const preview = (await job(plan.id)).result!;
     assert.deepEqual(preview.preview?.nodes.map(({ action }) => action), ["reuse", "extend", "new"]);
     await decide(preview.suggestion_id!, "adopt");
@@ -203,7 +204,7 @@ test("goal preparation, learner decisions and manual merges over HTTP and Postgr
       base_revision: 1, expected_focus_revision: focus.revision,
       kind: "note", action: "save", refs: dns.source_refs, body_md: "这条新版笔记保留了出处。",
     });
-    await workOnce(pool, mockResume);
+    await work();
     const contextual = (await job(related.job_id)).result!;
     assert.ok(contextual.used_refs?.some(({ id, revision }) => id === notes[0].id && revision === 1));
     const answer = await read<StudyRecord>(contextual.record_ref!);
@@ -214,7 +215,7 @@ test("goal preparation, learner decisions and manual merges over HTTP and Postgr
     const unrelated = await api<{ record_ref: Ref; job_id: string }>("POST", "/teacher/messages", 202, {
       expected_focus_revision: focus.revision, message_md: "怎样使用卷积层分类图片？", refs: [],
     });
-    await workOnce(pool, mockResume);
+    await work();
     assert.deepEqual((await job(unrelated.job_id)).result?.used_refs, [unrelated.record_ref]);
 
     const download = await fetch(host + "/api/v1/exports/markdown?graph_id=" + graph.id);
@@ -233,13 +234,13 @@ test("goal preparation, learner decisions and manual merges over HTTP and Postgr
   await t.test("an unsupported goal requests material and retries with the supplied versions", async () => {
     const graph = await newGoal("理解我自编的统计讲义中的反例");
     const queued = await goal(graph);
-    await workOnce(pool, mockResume);
+    await work();
     assert.equal((await job(queued.id)).status, "needs_source");
     assert.deepEqual((await workspace(graph.id)).candidates, []);
     const source = await upload(graph, "# 统计讲义\n\n## 反例\n说明一次观察不能支持总体结论。\n\n## 样本\n区分抽样方法与结论。");
     const retry = await api<Job>("POST", `/jobs/${queued.id}/retry`, 202, { source_refs: [source] });
     assert.notEqual(retry.id, queued.id);
-    await workOnce(pool, mockResume);
+    await work();
     const result = await job(retry.id);
     assert.equal(result.status, "succeeded", JSON.stringify(result.error));
     const ready = await workspace(graph.id);
@@ -259,7 +260,7 @@ test("goal preparation, learner decisions and manual merges over HTTP and Postgr
     ];
     for (const invalidate of corrections) {
       const queued = await goal(graph);
-      await workOnce(pool, mockResume, mockTextbook, async (request) => {
+      await work(async (request) => {
         const payload = structuredClone(await mockGoal(request)) as GoalPlan;
         invalidate(payload);
         return payload;

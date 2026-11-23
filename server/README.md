@@ -80,6 +80,14 @@ API 默认监听 `http://127.0.0.1:3000/api/v1`。本轮使用服务端配置的
 
 有核查任务时，Teacher 服务还可返回 `feedback`、`evidence` 和 `resolved_feedback_refs`。后端只接受本次冻结的原文、待复核提示与练习目标。练习判定的本地 mock 使用仓库的 TTL 样例，就其中的合成作答演示反馈、修订与独立证据。
 
+## Keeper 关联提示
+
+普通提问匹配到其他学习图的已保存记录时，响应会额外提供 `related_job_id`。Teacher 与 Keeper 分别取任务，正文可以先返回。前端通过 `GET /nodes/:id/related` 读取提示，可用返回的 `updated_at` 作为下一次 `after`。提示归到提问时的节点，包含关系类型、理由和可回查的旧记录版本。相同提示会合并显示，正文已引用的同一版本也会去重。
+
+用户可以通过 `POST /suggestions/:id/decisions` 关闭提示。需要让 Teacher 核查时，向 `POST /teacher/messages` 提交 `intent: "check"` 和 `related_suggestion_id`。Teacher 可返回 `related_retraction`，其中含 `suggestion_id` 和 `correction_md`。被撤回的提示保留原因和原始引用，复核答复仍归当时的提问节点。
+
+`KEEPER_PROVIDER_URL` 与可选的 `KEEPER_PROVIDER_AUTH_VALUE` 可配置 HTTPS 关联服务。它返回 `related` 数组，每条含 `target_node_ref`、`source_ref`、`relation_kind` 和 `reason_md`。应用只接受原问题的节点版本及任务捕获的可读记录。默认 mock 使用半开区间和 TTL 的联调样例。
+
 ## 限时学习
 
 在已有全书路线的图调用 `POST /graphs/:id/plans`，提供 `intent: "limited"`、`days_available` 和 `source_refs`。已有教材只需传空的 `source_refs`。如有样题或考查范围，可填写 `assessment_md`，或以 `purpose: "assessment"` 上传后传入文件版本。
@@ -112,4 +120,4 @@ B2 通过真实 HTTP 和 PostgreSQL 检查原件回查、缺节补件、非法�
 
 目标入口回归从空图开始，涵盖后台准备、候选采纳与忽略、版本化里程碑、手动整理和原图补教材。回归同时检查相关与无关问答、迟到答复使用旧记录版本，以及整图和单节点的 Markdown 导出。
 
-反馈回归覆盖 A6、A7 的原文版本、主动重查、修正、独立和有提示练习，以及旧数据库自动核查任务的迁移。
+反馈回归覆盖 A6、A7 的原文版本、主动重查、修正、独立和有提示练习，以及旧数据库自动核查任务的迁移。A9 回归覆盖后台关联、焦点切换后的归属、重复提示与撤回。

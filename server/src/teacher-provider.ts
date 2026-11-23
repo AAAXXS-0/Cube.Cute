@@ -13,6 +13,7 @@ export interface TeacherAnswer {
   feedback: FeedbackDraft[];
   evidence: EvidenceDraft[];
   resolved_feedback_refs: Ref[];
+  related_retraction?: { suggestion_id: string; correction_md: string };
 }
 
 function referenceKey(ref: unknown): string {
@@ -33,6 +34,16 @@ function answerRefs(input: TeacherInput): Ref[] {
 export const mockTeacher: TeacherProvider = async (request) => {
   const { intent, record, context_records, review } = request;
   const refs = [versionRef("record", record), ...record.refs];
+  const related = request.related_review;
+  const incorrect = fixture.keeper_case.incorrect_variant;
+  if (intent === "check" && related && related.relation_kind === "prerequisite" &&
+    related.reason_md === incorrect.reason_md && incorrect.correction_md) {
+    return {
+      reply_md: "（本地联调）" + incorrect.correction_md,
+      used_refs: [...refs, related.source_ref],
+      related_retraction: { suggestion_id: related.id, correction_md: incorrect.correction_md },
+    };
+  }
   if (intent === "check" && review) {
     const sample = fixture.feedback_case;
     const target = review.target;
@@ -91,7 +102,7 @@ export function createTeacherProvider(env: NodeJS.ProcessEnv): TeacherProvider {
   const endpoint = env.TEACHER_PROVIDER_URL;
   if (!endpoint) return mockTeacher;
   const teach = jsonTeachingProvider<TeacherInput>(endpoint, env.TEACHER_PROVIDER_AUTH_VALUE, "Teacher");
-  return (request) => request.intent === "ask" || (request.intent === "check" && request.review)
+  return (request) => request.intent === "ask" || (request.intent === "check" && (request.review || request.related_review))
     ? teach(request) : mockTeacher(request);
 }
 
@@ -135,6 +146,12 @@ export function parseTeacherAnswer(input: TeacherInput, raw: unknown): TeacherAn
   if (!feedback.success || !evidence.success || !resolutions.success) {
     throw new ApiError(502, "WORKFLOW_INVALID", "Teacher 核查或掌握证据的字段不合法");
   }
+  const correction = z.object({ suggestion_id: z.string().min(1), correction_md: text }).optional()
+    .safeParse(raw.related_retraction);
+  if (!correction.success || (correction.data &&
+    (input.intent !== "check" || correction.data.suggestion_id !== input.related_review?.id))) {
+    throw new ApiError(502, "WORKFLOW_INVALID", "撤回没有对应本次复核的关联提示");
+  }
   const review = input.review;
   if ((!review || input.intent !== "check") && (feedback.data.length || evidence.data.length || resolutions.data.length)) {
     throw new ApiError(502, "WORKFLOW_INVALID", "本次任务没有指定可核查的表达");
@@ -166,5 +183,6 @@ export function parseTeacherAnswer(input: TeacherInput, raw: unknown): TeacherAn
     reply_md: raw.reply_md, used_refs: [...new Map(refs.map((ref) => [referenceKey(ref), ref])).values()],
     feedback: feedback.data as FeedbackDraft[], evidence: evidence.data as EvidenceDraft[],
     resolved_feedback_refs: resolutions.data as Ref[],
+    related_retraction: correction.data,
   };
 }
