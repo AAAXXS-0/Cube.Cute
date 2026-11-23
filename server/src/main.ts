@@ -1,5 +1,6 @@
 import { buildApp } from "./app.ts";
 import { database } from "./db.ts";
+import { createGoalProvider } from "./goal-provider.ts";
 import { runWorker } from "./jobs.ts";
 import { createResumeProvider, createTextbookProvider } from "./workflows.ts";
 
@@ -12,6 +13,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invali
 
 const provider = createResumeProvider(process.env);
 const textbookProvider = createTextbookProvider(process.env);
+const goalProvider = createGoalProvider(process.env);
 const pool = database();
 const learner = process.env.DEV_LEARNER_ID ?? "demo";
 const app = buildApp(pool, learner, true);
@@ -29,8 +31,13 @@ try {
   if (!rows.length) throw new Error("Run db:migrate and db:seed before starting the demo API");
   await app.listen({ host, port });
   const workflowMode = process.env.WORKFLOW_MODE ?? "mock";
-  app.log.info({ workflowMode, textbookMode: process.env.TEXTBOOK_WORKFLOW_MODE ?? workflowMode }, "Study API ready");
-  worker = runWorker(pool, provider, stop.signal, (error) => app.log.error(error, "Job worker error"), textbookProvider);
+  app.log.info({
+    workflowMode, textbookMode: process.env.TEXTBOOK_WORKFLOW_MODE ?? workflowMode,
+    goalMode: process.env.GOAL_PROVIDER_URL ? "configured" : "mock",
+  }, "Study API ready");
+  worker = runWorker(
+    pool, provider, stop.signal, (error) => app.log.error(error, "Job worker error"), textbookProvider, goalProvider,
+  );
   process.once("SIGINT", () => { void app.close(); });
   process.once("SIGTERM", () => { void app.close(); });
 } catch (error) {

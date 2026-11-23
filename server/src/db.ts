@@ -110,11 +110,11 @@ export async function readRef(client: PoolClient, learner: string, ref: Ref): Pr
       location.start !== undefined || location.end !== undefined)) throw missing();
 
     if (!stored) {
-      if (hasLocation && (!location.section ||
-        !(doc as Source).sections?.some(({ title }) => title === location.section) ||
-        location.page !== undefined || location.label !== undefined ||
-        location.line_start !== undefined || location.line_end !== undefined)) throw missing();
-      return doc;
+      if (!hasLocation) return doc;
+      const section = (doc as Source).sections?.find(({ title }) => title === location.section);
+      if (!location.section || !section || location.page !== undefined || location.label !== undefined ||
+        location.line_start !== undefined || location.line_end !== undefined) throw missing();
+      return Object.assign({}, doc, { excerpt_md: section.excerpt_md });
     }
 
     const section = hasLocation && stored.sections?.find((candidate) =>

@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { Focus, ResumeRequest, Source, StudyGraph, StudyNode, StudyRecord, StudyRoute } from "./model.ts";
 import type { TextbookPlan } from "./plan-validation.ts";
+import type { GoalPlan } from "./goal-provider.ts";
 
 interface Sample {
   sources: Source[];
@@ -17,6 +18,8 @@ interface Sample {
     adopted_nodes: StudyNode[];
     sample_records: StudyRecord[];
     completion_after_learning: { node_id: string; marked_at: string };
+    milestone: GoalPlan["milestone"];
+    candidates: GoalPlan["candidates"];
     add_textbook: { expected: { result: TextbookPlan } };
   };
   workflows: {

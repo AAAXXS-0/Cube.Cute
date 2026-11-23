@@ -5,7 +5,7 @@ import type { TextbookRequest } from "./model.ts";
 const identifier = z.string().min(1).max(200);
 const prose = z.string().max(40_000).regex(/\S/);
 const ids = z.array(identifier).max(240);
-const sourceRef = z.strictObject({
+export const sourceRef = z.strictObject({
   kind: z.literal("source"),
   id: identifier,
   revision: z.number().int().positive(),
@@ -27,9 +27,7 @@ const activities = z.array(z.object({
   solution_md: prose,
   source_refs: refs,
 })).min(1).max(50);
-const node = z.object({
-  temp_id: identifier,
-  kind: z.literal("mainline"),
+export const lessonPreparation = z.object({
   title: prose,
   objectives,
   reading: z.object({
@@ -38,6 +36,10 @@ const node = z.object({
   }),
   activities,
   source_refs: refs,
+});
+const node = lessonPreparation.extend({
+  temp_id: identifier,
+  kind: z.literal("mainline"),
 });
 const edge = z.object({
   kind: z.enum(["prerequisite", "related"]),

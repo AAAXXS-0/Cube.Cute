@@ -163,10 +163,11 @@ function localPlan(request: TextbookRequest): TextbookPlan {
     }
     if (request.input.intent === "add_textbook") {
       const sample = fixture.goal_flow.add_textbook.expected.result.reuse.find((entry) => !entry.equivalent);
-      const old = existing.find(({ node_ref }) => node_ref.id === sample?.existing_node_ref.id);
       const draft = plan.nodes.find(({ temp_id }) => temp_id === sample?.temp_node_id);
-      const baseline = fixture.goal_flow.adopted_nodes.find(({ id }) => id === old?.node_ref.id);
-      if (sample && old && draft && baseline && sameObjectives(old.objectives, baseline.objectives) &&
+      const baseline = fixture.goal_flow.adopted_nodes.find(({ id }) => id === sample?.existing_node_ref.id);
+      const candidates = baseline ? existing.filter((old) => sameObjectives(old.objectives, baseline.objectives)) : [];
+      const old = candidates.length === 1 ? candidates[0] : undefined;
+      if (sample && old && draft &&
         !plan.reuse.some(({ temp_node_id }) => temp_node_id === draft.temp_id)) {
         plan.reuse.push({
           ...sample,

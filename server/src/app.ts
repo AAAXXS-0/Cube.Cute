@@ -5,7 +5,7 @@ import type { FastifyRequest } from "fastify";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { checkedFocus, readRef, transaction } from "./db.ts";
-import { enqueueTextbook, getJob, retryJob } from "./jobs.ts";
+import { enqueueGoal, enqueueMerge, enqueueTextbook, getJob, retryJob } from "./jobs.ts";
 import {
   askTeacher, learnerRecordKinds, nodeHistory, openBranch, returnFromBranch,
   saveCheckpoint, saveRecord, setCompletion, startFocus, workspace,
@@ -17,6 +17,8 @@ import { ApiError, canonicalJson } from "./model.ts";
 import type { Checkpoint, Focus, Locator, Ref, RefKind, StudyGraph } from "./model.ts";
 import { decideRouteProposal } from "./route-proposals.ts";
 import type { RouteDecision } from "./route-proposals.ts";
+import { decideCandidate, updateMilestone } from "./study-goals.ts";
+import type { MergeInput } from "./study-merge.ts";
 import { createGraph } from "./textbook.ts";
 import type { PlanInput } from "./textbook.ts";
 
@@ -239,8 +241,10 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
     return reply.code(201).send({ data });
   });
 
-  app.post<{ Params: { id: string }; Body: PlanInput }>(prefix + "/graphs/:id/plans", {
-    schema: { ...nodeParam, body: object({
+  app.post<{ Params: { id: string }; Body: PlanInput | { intent: "goal"; source_refs: Ref[] } }>(prefix + "/graphs/:id/plans", {
+    schema: { ...nodeParam, body: { anyOf: [object({
+      intent: { const: "goal" }, source_refs: { ...refs, maxItems: 12 },
+    }, ["intent", "source_refs"]), object({
       intent: { enum: ["full", "add_textbook", "revise", "limited"] },
       source_refs: { ...refs, maxItems: 12 },
       scope: object({
@@ -250,9 +254,23 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
       assessment_md: markdown,
       days_available: revision,
       base_route_ref: ref,
-    }, ["intent", "source_refs"]) },
+    }, ["intent", "source_refs"])] } },
   }, async (request, reply) => {
-    const data = await write(request, (client) => enqueueTextbook(client, learner, request.params.id, request.body));
+    const input = request.body;
+    const graphId = request.params.id;
+    const data = await write(request, (client) => input.intent === "goal"
+      ? enqueueGoal(client, learner, graphId, input.source_refs)
+      : enqueueTextbook(client, learner, graphId, input));
+    return reply.code(202).send({ data });
+  });
+
+  app.post<{ Params: { id: string }; Body: MergeInput }>(prefix + "/graphs/:id/merges", {
+    schema: { ...nodeParam, body: object({
+      record_refs: { ...refs, minItems: 1, maxItems: 25 },
+      target_node_id: id, new_title: { ...id, pattern: "\\S" },
+    }, ["record_refs"]) },
+  }, async (request, reply) => {
+    const data = await write(request, (client) => enqueueMerge(client, learner, request.params.id, request.body));
     return reply.code(202).send({ data });
   });
 
@@ -262,11 +280,25 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
         decision: { enum: ["adopt", "dismiss"] }, base_revision: revision,
       }, ["decision"]) },
     }, async (request) => ({
-      data: await write(request, (client) => decideRouteProposal(
-        client, learner, request.params.id, request.body.decision, request.body.base_revision,
-      )),
+      data: await write(request, async (client) => {
+        const { decision, base_revision } = request.body;
+        const suggestion = request.params.id;
+        return await decideCandidate(client, learner, suggestion, decision) ??
+          decideRouteProposal(client, learner, suggestion, decision, base_revision);
+      }),
     }),
   );
+
+  app.patch<{ Params: { id: string }; Body: {
+    base_revision: number; outcome?: string; status?: "active" | "achieved"; evidence_refs?: Ref[];
+  } }>(prefix + "/milestones/:id", {
+    schema: { ...nodeParam, body: object({
+      base_revision: revision, outcome: nonEmptyMarkdown, status: { enum: ["active", "achieved"] },
+      evidence_refs: refs,
+    }, ["base_revision"]) },
+  }, async (request) => ({
+    data: await write(request, (client) => updateMilestone(client, learner, request.params.id, request.body)),
+  }));
 
   app.post<{ Body: { node_id: string; expected_focus_revision: number | null; checkpoint?: Checkpoint } }>(
     prefix + "/focus/start", {

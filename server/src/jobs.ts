@@ -2,13 +2,18 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Pool, PoolClient } from "pg";
 import { checkRefs, putVersion, transaction } from "./db.ts";
+import { mockGoal, parseGoalPlan } from "./goal-provider.ts";
+import type { GoalPlan, GoalProvider } from "./goal-provider.ts";
 import { finishLimitedStudy, planLimitedStudy } from "./limited-study.ts";
 import type { LimitedStudy } from "./limited-study.ts";
-import { ApiError, versionRef } from "./model.ts";
-import type { JobInput, JobKind, Ref, ResumeRequest, StudyRecord, TeacherInput, TextbookJobInput, TextbookRequest } from "./model.ts";
+import { ApiError, canonicalJson, versionRef } from "./model.ts";
+import type { GoalJobInput, GoalRequest, JobInput, JobKind, MergeJobInput, Ref, ResumeRequest, StudyRecord, TeacherInput, TextbookJobInput, TextbookRequest } from "./model.ts";
 import { parseTextbookResponse } from "./plan-validation.ts";
 import type { TextbookPlan } from "./plan-validation.ts";
 import { completeTextbookPlan } from "./route-proposals.ts";
+import { createGoalInput, goalPlanJob, prepareGoal, publishGoal } from "./study-goals.ts";
+import { createMergeInput, publishMerge } from "./study-merge.ts";
+import type { MergeInput } from "./study-merge.ts";
 import { createPlanInput, preparePlan } from "./textbook.ts";
 import type { PlanInput } from "./textbook.ts";
 import { mockTextbook, parseResumeResponse } from "./workflows.ts";
@@ -54,23 +59,54 @@ export async function enqueueTextbook(client: PoolClient, learner: string, graph
   return getJob(client, learner, id);
 }
 
+export async function enqueueGoal(client: PoolClient, learner: string, graphId: string, refs: Ref[]) {
+  const input = await createGoalInput(client, learner, graphId, refs);
+  const prepared = await goalPlanJob(client, learner, graphId);
+  if (prepared) {
+    const { rows } = await client.query<{ input: GoalJobInput }>("SELECT input FROM jobs WHERE id = $1", [prepared]);
+    if (canonicalJson(rows[0]?.input.source_refs) !== canonicalJson(refs)) {
+      throw new ApiError(409, "REVISION_CONFLICT", "该目标已有准备结果");
+    }
+    return getJob(client, learner, prepared);
+  }
+  const active = await client.query<{ id: string }>(
+    `SELECT id FROM jobs WHERE learner_id = $1 AND graph_id = $2 AND kind = 'goal_prepare'
+       AND status IN ('queued', 'running') AND input->'source_refs' = $3::jsonb
+     ORDER BY created_at, id LIMIT 1`,
+    [learner, graphId, JSON.stringify(refs)],
+  );
+  const id = active.rows[0]?.id ?? await enqueue(client, learner, "goal_prepare", { graph_id: graphId, node_id: null }, input);
+  return getJob(client, learner, id);
+}
+
+export async function enqueueMerge(client: PoolClient, learner: string, graphId: string, input: MergeInput) {
+  const snapshot = await createMergeInput(client, learner, graphId, input);
+  const id = await enqueue(client, learner, "manual_merge", { graph_id: graphId, node_id: null }, snapshot);
+  const job = await getJob(client, learner, id);
+  return { ...job, job_id: id, target_node_id: input.target_node_id };
+}
+
 export async function retryJob(client: PoolClient, learner: string, id: string, sourceRefs?: Ref[]) {
   if (sourceRefs) {
-    const { rows } = await client.query<{ kind: JobKind; status: string; graph_id: string; input: TextbookJobInput }>(
+    const { rows } = await client.query<{ kind: JobKind; status: string; graph_id: string; input: JobInput }>(
       "SELECT kind, status, graph_id, input FROM jobs WHERE learner_id = $1 AND id = $2 FOR UPDATE",
       [learner, id],
     );
     const job = rows[0];
     if (!job) throw new ApiError(404, "REF_UNAVAILABLE", "找不到该任务");
-    if (job.kind !== "textbook_plan") throw new ApiError(422, "INVALID_INPUT", "该任务不支持替换教材");
+    if (job.kind !== "textbook_plan" && job.kind !== "goal_prepare") {
+      throw new ApiError(422, "INVALID_INPUT", "该任务不支持替换资料");
+    }
     if (job.status !== "failed" && job.status !== "needs_source") return getJob(client, learner, id);
+    if (job.kind === "goal_prepare") return enqueueGoal(client, learner, job.graph_id, sourceRefs);
+    const input = job.input as TextbookJobInput;
     return enqueueTextbook(client, learner, job.graph_id, {
-      intent: job.input.intent,
+      intent: input.intent,
       source_refs: sourceRefs,
-      scope: job.input.prepared?.input.scope.section_ids.length ? job.input.prepared.input.scope : job.input.scope,
-      assessment_md: job.input.assessment_md,
-      days_available: job.input.days_available,
-      base_route_ref: job.input.base_route_ref,
+      scope: input.prepared?.input.scope.section_ids.length ? input.prepared.input.scope : input.scope,
+      assessment_md: input.assessment_md,
+      days_available: input.days_available,
+      base_route_ref: input.base_route_ref,
     });
   }
   await client.query(
@@ -97,7 +133,11 @@ async function claim(pool: Pool): Promise<ClaimedJob | undefined> {
        ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
      )
      UPDATE jobs SET status = 'running',
-       stage = CASE WHEN jobs.kind = 'textbook_plan' THEN 'parse' ELSE 'teach' END,
+       stage = CASE jobs.kind
+         WHEN 'textbook_plan' THEN 'parse'
+         WHEN 'goal_prepare' THEN 'prepare'
+         WHEN 'manual_merge' THEN 'merge'
+         ELSE 'teach' END,
        attempts = attempts + 1,
        lease_token = $2, lease_until = now() + interval '90 seconds', updated_at = now()
      FROM next_job WHERE jobs.id = next_job.id
@@ -111,6 +151,8 @@ type JobResult =
   | { status: "succeeded"; kind: "answer"; body: string; refs: Ref[]; nextStep?: string }
   | { status: "succeeded"; kind: "publish"; request: TextbookRequest; plan: TextbookPlan }
   | { status: "succeeded"; kind: "limited"; plan: LimitedStudy }
+  | { status: "succeeded"; kind: "goal"; request: GoalRequest; plan: GoalPlan }
+  | { status: "succeeded"; kind: "merge" }
   | { status: "failed" | "needs_source"; error: object };
 
 async function buildResult(job: ClaimedJob, provider: ResumeProvider): Promise<JobResult> {
@@ -143,7 +185,7 @@ async function buildResult(job: ClaimedJob, provider: ResumeProvider): Promise<J
   };
 }
 
-async function stagePlan(pool: Pool, job: ClaimedJob, stage: string, input?: TextbookJobInput) {
+async function stageJob(pool: Pool, job: ClaimedJob, stage: string, input?: JobInput) {
   const state = await pool.query(
     `UPDATE jobs SET stage = $3, input = coalesce($4::jsonb, input), updated_at = now(),
        lease_until = now() + interval '90 seconds'
@@ -153,25 +195,41 @@ async function stagePlan(pool: Pool, job: ClaimedJob, stage: string, input?: Tex
   if (!state.rowCount) throw new ApiError(409, "WORKFLOW_INTERRUPTED", "任务已由其他 worker 接管");
 }
 
+async function buildGoal(pool: Pool, job: ClaimedJob, provider: GoalProvider): Promise<JobResult> {
+  const input = job.input as GoalJobInput;
+  const request = await prepareGoal(pool, job.learner_id, input);
+  await stageJob(pool, job, "plan", { ...input, prepared: request });
+  if (input.source_refs.length && !request.materials.length) {
+    return { status: "needs_source", error: { code: "NEEDS_SOURCE", message: "上传资料没有可用正文，请补充后重试。" } };
+  }
+  const raw = await provider(structuredClone(request));
+  await stageJob(pool, job, "verify");
+  const result = parseGoalPlan(request, raw);
+  if (result.outcome === "needs_source") {
+    return { status: "needs_source", error: { code: "NEEDS_SOURCE", message: result.message } };
+  }
+  return { status: "succeeded", kind: "goal", request, plan: result.plan };
+}
+
 async function buildPlan(pool: Pool, job: ClaimedJob, provider: TextbookProvider): Promise<JobResult> {
   const input = job.input as TextbookJobInput;
   if (input.intent === "limited") {
-    await stagePlan(pool, job, "analyze");
+    await stageJob(pool, job, "analyze");
     const plan = await planLimitedStudy(pool, job.learner_id, input);
-    await stagePlan(pool, job, plan.days_available < 7 ? "verify" : "publish");
+    await stageJob(pool, job, plan.days_available < 7 ? "verify" : "publish");
     return { status: "succeeded", kind: "limited", plan };
   }
   const { request, issues } = await preparePlan(pool, job.learner_id, input);
-  await stagePlan(pool, job, "analyze", { ...input, prepared: request, preparation_issues: issues });
+  await stageJob(pool, job, "analyze", { ...input, prepared: request, preparation_issues: issues });
   if (issues.length) {
     return { status: "needs_source", error: {
       code: "NEEDS_SOURCE", message: "请补全编排所需的教材", details: { issues },
     } };
   }
-  await stagePlan(pool, job, "assemble");
+  await stageJob(pool, job, "assemble");
   // Validate against the persisted snapshot even when a local provider mutates its input.
   const raw = await provider(structuredClone(request));
-  await stagePlan(pool, job, "verify");
+  await stageJob(pool, job, "verify");
   const response = parseTextbookResponse(request, raw);
   if (response.outcome !== "ok") {
     return { status: response.outcome, error: {
@@ -179,7 +237,7 @@ async function buildPlan(pool: Pool, job: ClaimedJob, provider: TextbookProvider
       message: "教材编排尚未完成", details: { issues: response.issues },
     } };
   }
-  await stagePlan(pool, job, input.intent === "full" ? "publish" : "propose");
+  await stageJob(pool, job, input.intent === "full" ? "publish" : "propose");
   return { status: "succeeded", kind: "publish", request, plan: response.plan };
 }
 
@@ -199,6 +257,10 @@ async function finish(pool: Pool, job: ClaimedJob, output: JobResult): Promise<v
       result = await completeTextbookPlan(client, job, job.input as TextbookJobInput, output.request, output.plan);
     } else if (output.status === "succeeded" && output.kind === "limited") {
       result = await finishLimitedStudy(client, job, job.input as TextbookJobInput, output.plan);
+    } else if (output.status === "succeeded" && output.kind === "goal") {
+      result = await publishGoal(client, job, output.request, output.plan);
+    } else if (output.status === "succeeded" && output.kind === "merge") {
+      result = await publishMerge(client, job, job.input as MergeJobInput);
     } else if (output.status === "succeeded") {
       if (!job.node_id) throw new Error("Missing destination node for teaching answer");
       await checkRefs(client, job.learner_id, output.refs);
@@ -225,13 +287,18 @@ async function finish(pool: Pool, job: ClaimedJob, output: JobResult): Promise<v
 
 export async function workOnce(
   pool: Pool, provider: ResumeProvider, textbookProvider = mockTextbook,
+  goalProvider = mockGoal,
 ): Promise<boolean> {
   const job = await claim(pool);
   if (!job) return false;
   try {
-    const result = job.kind === "textbook_plan"
-      ? await buildPlan(pool, job, textbookProvider)
-      : await buildResult(job, provider);
+    let result: JobResult;
+    switch (job.kind) {
+      case "textbook_plan": result = await buildPlan(pool, job, textbookProvider); break;
+      case "goal_prepare": result = await buildGoal(pool, job, goalProvider); break;
+      case "manual_merge": result = { status: "succeeded", kind: "merge" }; break;
+      default: result = await buildResult(job, provider);
+    }
     await finish(pool, job, result);
   } catch (error) {
     const detail = error instanceof ApiError
@@ -245,10 +312,11 @@ export async function workOnce(
 export async function runWorker(
   pool: Pool, provider: ResumeProvider, signal: AbortSignal, report: (error: unknown) => void,
   textbookProvider = mockTextbook,
+  goalProvider = mockGoal,
 ): Promise<void> {
   while (!signal.aborted) {
     try {
-      if (await workOnce(pool, provider, textbookProvider)) continue;
+      if (await workOnce(pool, provider, textbookProvider, goalProvider)) continue;
     } catch (error) {
       report(error);
     }

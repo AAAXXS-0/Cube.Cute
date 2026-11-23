@@ -5,7 +5,7 @@ import { database, getFocus, putVersion, transaction } from "./db.ts";
 import { fixture, miniTextbook } from "./fixtures.ts";
 
 export async function migrate(pool: Pool): Promise<void> {
-  const versions = ["001-b1", "002-textbook-import", "003-route-proposals"];
+  const versions = ["001-b1", "002-textbook-import", "003-route-proposals", "004-goal-learning"];
   await transaction(pool, async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(1721001)");
     await client.query("CREATE TABLE IF NOT EXISTS schema_migrations (version text PRIMARY KEY)");

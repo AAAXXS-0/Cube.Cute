@@ -4,6 +4,7 @@ import { checkCheckpoint, checkRefs, getFocus, getVersion, putVersion, readRef, 
 import { ApiError, canonicalJson, versionRef } from "./model.ts";
 import type { Checkpoint, Focus, Ref, ResumeRequest, StudyNode, StudyRecord, StudyRoute, TeacherInput } from "./model.ts";
 import { enqueue, publicJobColumns } from "./jobs.ts";
+import { readGoalState } from "./study-goals.ts";
 
 export const learnerRecordKinds = ["note", "explanation", "exercise"] as const;
 
@@ -259,6 +260,12 @@ export async function workspace(client: PoolClient, learner: string, graphId?: s
   const progress = selectedGraph
     ? await graphProgress(client, learner, selectedGraph)
     : { routes: [], completions: [], route_progress: [] };
+  const goalState = selectedGraph ? await readGoalState(client, learner, selectedGraph) : { candidates: [], milestones: [] };
+  const nodes = selectedGraph ? (await client.query(
+    `SELECT DISTINCT ON (id) id, revision, document->>'title' AS title, document->>'kind' AS kind
+     FROM object_revisions WHERE learner_id = $1 AND graph_id = $2 AND kind = 'node'
+     ORDER BY id, revision DESC`, [learner, selectedGraph],
+  )).rows : [];
   const { rows: jobs } = await client.query(
     `SELECT ${publicJobColumns} FROM jobs
      WHERE learner_id = $1 AND ($2::text IS NULL OR graph_id = $2)
@@ -267,7 +274,7 @@ export async function workspace(client: PoolClient, learner: string, graphId?: s
   );
   return {
     focus, graphs: rows.map(({ document }) => document), graph, node: selectedNode,
-    ...progress, jobs, candidates: [], milestones: [],
+    ...progress, ...goalState, nodes, jobs,
   };
 }
 

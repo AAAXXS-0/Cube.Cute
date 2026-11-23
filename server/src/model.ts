@@ -181,7 +181,7 @@ export type ResumeResponse =
   | { outcome: "ok"; result: ResumeResult }
   | { outcome: "needs_source" | "failed"; issues: WorkflowIssue[] };
 
-export type JobKind = "teacher_message" | "resume_branch" | "textbook_plan";
+export type JobKind = "teacher_message" | "resume_branch" | "textbook_plan" | "goal_prepare" | "manual_merge";
 
 export interface TeacherInput {
   focus: Focus;
@@ -190,7 +190,26 @@ export interface TeacherInput {
   intent: string;
 }
 
-export type JobInput = ResumeRequest | TeacherInput | TextbookJobInput;
+export interface GoalRequest {
+  request_id: string;
+  goal: string;
+  materials: { source_ref: Ref; title: string; body_md: string }[];
+}
+
+export interface GoalJobInput {
+  request_id: string;
+  goal: string;
+  source_refs: Ref[];
+  prepared?: GoalRequest;
+}
+
+export interface MergeJobInput {
+  target_node_id?: string;
+  new_title?: string;
+  records: { ref: Ref; title: string; body_md: string }[];
+}
+
+export type JobInput = ResumeRequest | TeacherInput | TextbookJobInput | GoalJobInput | MergeJobInput;
 
 export class ApiError extends Error {
   readonly status: number;
