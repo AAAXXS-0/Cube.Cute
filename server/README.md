@@ -120,6 +120,18 @@ API 默认监听 `http://127.0.0.1:3000/api/v1`。本轮使用服务端配置的
 
 将 `TEST_DATABASE_URL` 指向允许创建临时 schema 的 PostgreSQL 测试库。
 
+在 `server` 目录运行后端演示验收。
+
+```powershell
+npm.cmd run --silent verify:demo
+```
+
+每次运行自动迁移和初始化一个新的临时 schema，结束后移除。脚本通过 HTTP 复跑教材缺节、补件后发布全书和核心路线、原文及附件回查，以及两份支线成果分别续学。每次支线返回都会重复发送一次同一请求，核验事件复用、原断点和成果版本。
+
+默认使用 mock。配置好上节的两套部署后，运行 `npm.cmd run --silent verify:demo -- --agentarts`，同一份样例会实际调用 `textbook_plan` 和 `resume_branch`。命令将验收结果以 JSON 输出到标准输出，其中包含任务和工作流请求 ID、从提交到任务结束的观测耗时、单次工作流调用耗时和相关引用。验收失败时退出码为 `1`。
+
+常规回归命令如下。
+
 ```powershell
 npm.cmd run typecheck
 npm.cmd run test:b1

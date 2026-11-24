@@ -11,6 +11,7 @@
     "db:migrate": "node --env-file-if-exists=.env src/setup.ts migrate",
     "db:seed": "node --env-file-if-exists=.env src/setup.ts seed",
     "typecheck": "tsc --noEmit",
+    "verify:demo": "node --env-file-if-exists=.env scripts/verify-demo.ts",
     "test:b1": "node --env-file-if-exists=.env --test test/b1.test.ts",
     "test:b2": "node --env-file-if-exists=.env --test test/b2.test.ts",
     "test:goal": "node --env-file-if-exists=.env --test test/goal.test.ts",
