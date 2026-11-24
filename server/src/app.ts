@@ -4,7 +4,12 @@ import Fastify from "fastify";
 import type { FastifyRequest } from "fastify";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
-import { checkedFocus, readRef, transaction } from "./db.ts";
+import { checkedFocus, getFocus, readRef, transaction } from "./db.ts";
+import {
+  activeExam, catchUpExam, examRulesReply, examView, examWorkspace, previewExam, reportExamItem,
+  requireExamAccess, saveAnswer, startExam, submitExam,
+} from "./exams.ts";
+import type { ExamAccess } from "./exams.ts";
 import { enqueueGoal, enqueueMerge, enqueueTextbook, getJob, retryJob } from "./jobs.ts";
 import { decideRelated, readRelated } from "./keeper.ts";
 import {
@@ -109,17 +114,24 @@ function queryRef(query: RefQuery): Ref {
 }
 
 async function idempotent<T>(
-  pool: Pool, learner: string, request: FastifyRequest, run: (client: PoolClient) => Promise<T>,
+  pool: Pool, learner: string, request: FastifyRequest,
+  run: (client: PoolClient, active?: ExamAccess) => Promise<T>,
   body: unknown = request.body,
 ): Promise<T> {
   const key = request.headers["idempotency-key"];
   if (typeof key !== "string" || !/^[!-~]{1,200}$/.test(key) || key.includes(",")) {
     throw new ApiError(422, "INVALID_INPUT", "写操作需要有效的 Idempotency-Key");
   }
-  const operation = request.method + " " + request.routeOptions.url;
+  const route = request.routeOptions.url ?? "";
   const fingerprint = createHash("sha256")
     .update(canonicalJson({ params: request.params, body })).digest("hex");
   return transaction(pool, async (client) => {
+    // Serialize exam start, expiry and writes before serving any cached response.
+    await getFocus(client, learner, true);
+    const exam = await activeExam(client, learner);
+    requireExamAccess(exam, request.method, route, request.params, request.query);
+    const rulesSession = exam && route === prefix + "/teacher/messages" ? "#" + exam.id : "";
+    const operation = request.method + " " + route + rulesSession;
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
       canonicalJson([learner, operation, key]),
     ]);
@@ -133,7 +145,7 @@ async function idempotent<T>(
       }
       return rows[0].response;
     }
-    const response = await run(client);
+    const response = await run(client, exam);
     await client.query(
       "INSERT INTO idempotent_requests (learner_id, operation, request_key, fingerprint, response) VALUES ($1, $2, $3, $4, $5)",
       [learner, operation, key, fingerprint, response],
@@ -169,8 +181,17 @@ async function readUpload(request: FastifyRequest): Promise<Upload> {
 export function buildApp(pool: Pool, learner: string, logger = false) {
   const app = Fastify({ logger, ajv: { customOptions: { coerceTypes: false, removeAdditional: false } } });
   void app.register(multipart, { limits: { files: 1, fields: 1, parts: 3, fileSize: maxSourceBytes } });
-  const read = <T>(handler: (client: PoolClient) => Promise<T>) => transaction(pool, handler, true);
-  const write = <T>(request: FastifyRequest, handler: (client: PoolClient) => Promise<T>) =>
+  app.addHook("preHandler", async (_request, reply) => {
+    reply.header("cache-control", "no-store");
+    await catchUpExam(pool, learner);
+  });
+  const read = <T>(request: FastifyRequest, handler: (client: PoolClient, exam?: ExamAccess) => Promise<T>) =>
+    transaction(pool, async (client) => {
+      const exam = await activeExam(client, learner);
+      requireExamAccess(exam, request.method, request.routeOptions.url ?? "", request.params, request.query);
+      return handler(client, exam);
+    }, true);
+  const write = <T>(request: FastifyRequest, handler: (client: PoolClient, exam?: ExamAccess) => Promise<T>) =>
     idempotent(pool, learner, request, handler);
   const writeAtFocus = <T>(
     request: FastifyRequest & { body: { expected_focus_revision: number | null } },
@@ -202,19 +223,20 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
   app.get<{ Querystring: { graph_id?: string; node_id?: string } }>(prefix + "/workspace", {
     schema: { querystring: object({ graph_id: id, node_id: id }, []) },
   }, async (request) => ({
-    data: await read((client) => workspace(client, learner, request.query.graph_id, request.query.node_id)),
+    data: await read(request, async (client, exam) => exam ? examWorkspace(client, learner, exam) :
+      workspace(client, learner, request.query.graph_id, request.query.node_id)),
   }));
 
   app.get<{ Querystring: RefQuery }>(prefix + "/refs", {
     schema: { querystring: refQuery },
   }, async (request) => ({
-    data: await read((client) => readRef(client, learner, queryRef(request.query))),
+    data: await read(request, (client) => readRef(client, learner, queryRef(request.query))),
   }));
 
   app.get<{ Querystring: { id: string; revision: string } }>(prefix + "/refs/file", {
     schema: { querystring: object({ id, revision: textRevision }) },
   }, async (request, reply) => {
-    const file = await read((client) =>
+    const file = await read(request, (client) =>
       sourceFile(client, learner, request.query.id, integer(request.query.revision)));
     const filename = encodeURIComponent(file.filename).replace(/[!'()*]/g, (character) =>
       "%" + character.charCodeAt(0).toString(16));
@@ -228,11 +250,63 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
     schema: { querystring: object({ graph_id: id, node_id: id }, ["graph_id"]) },
   }, async (request, reply) => {
     const { graph_id, node_id } = request.query;
-    const markdown = await read((client) => exportMarkdown(client, learner, graph_id, node_id));
+    const markdown = await read(request, (client) => exportMarkdown(client, learner, graph_id, node_id));
     return reply.type("text/markdown; charset=utf-8")
       .header("content-disposition", 'attachment; filename="cube-cute-notes.md"')
       .header("x-content-type-options", "nosniff")
       .send(markdown);
+  });
+
+  app.get<{ Params: { id: string } }>(prefix + "/exams/:id/preview", { schema: nodeParam }, async (request) => ({
+    data: await read(request, (client) => previewExam(client, learner, request.params.id)),
+  }));
+
+  app.post<{ Params: { id: string }; Body: {
+    confirmed: true; preview_revision: number; expected_focus_revision: number | null;
+  } }>(prefix + "/exams/:id/start", {
+    schema: { ...nodeParam, body: object({
+      confirmed: { const: true }, preview_revision: revision, expected_focus_revision: { anyOf: [revision, { type: "null" }] },
+    }) },
+  }, async (request, reply) => {
+    const { preview_revision, expected_focus_revision } = request.body;
+    const { id: attemptId } = await write(request, (client) => startExam(
+      client, learner, request.params.id, preview_revision, expected_focus_revision,
+    ));
+    // Cache only the attempt ID; every display observes the current access and exam state.
+    const data = await read(request, (client) => examView(client, learner, attemptId));
+    return reply.code(201).send({ data });
+  });
+
+  app.get<{ Params: { id: string } }>(prefix + "/attempts/:id", { schema: nodeParam }, async (request) => ({
+    data: await read(request, (client) => examView(client, learner, request.params.id)),
+  }));
+
+  app.put<{ Params: { id: string; item_id: string }; Body: { body_md: string; base_revision: number | null } }>(
+    prefix + "/attempts/:id/answers/:item_id", {
+      schema: { params: object({ id, item_id: id }),
+        body: object({ body_md: markdown, base_revision: { anyOf: [revision, { type: "null" }] } }) },
+    }, async (request) => ({
+      data: await write(request, (client) => saveAnswer(client, learner, request.params.id,
+        request.params.item_id, request.body.body_md, request.body.base_revision)),
+    }),
+  );
+
+  app.post<{ Params: { id: string }; Body: { item_id: string; concern_md: string } }>(
+    prefix + "/attempts/:id/reports", {
+      schema: { ...nodeParam, body: object({ item_id: id, concern_md: nonEmptyMarkdown }) },
+    }, async (request, reply) => {
+      const data = await write(request, (client) => reportExamItem(
+        client, learner, request.params.id, request.body.item_id, request.body.concern_md,
+      ));
+      return reply.code(202).send({ data });
+    },
+  );
+
+  app.post<{ Params: { id: string }; Body: { confirmed: true } }>(prefix + "/attempts/:id/submit", {
+    schema: { ...nodeParam, body: object({ confirmed: { const: true } }) },
+  }, async (request) => {
+    const { id: attemptId } = await write(request, (client) => submitExam(client, learner, request.params.id));
+    return { data: await read(request, (client) => examView(client, learner, attemptId)) };
   });
 
   app.post<{ Body: Pick<StudyGraph, "mode" | "title" | "goal" | "origin_ref"> }>(prefix + "/graphs", {
@@ -343,9 +417,13 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
     }, ["expected_focus_revision", "message_md", "refs"]) },
   }, async (request, reply) => {
     const { message_md, refs: requestRefs, intent = "ask", related_suggestion_id } = request.body;
-    const data = await writeAtFocus(request, (client, current) =>
-      askTeacher(client, learner, current, message_md, requestRefs, intent, related_suggestion_id));
-    return reply.code(202).send({ data });
+    const data = await write(request, async (client, exam) => {
+      const expected = request.body.expected_focus_revision;
+      if (exam) return examRulesReply(client, learner, exam, expected);
+      const current = await checkedFocus(client, learner, expected);
+      return askTeacher(client, learner, current, message_md, requestRefs, intent, related_suggestion_id);
+    });
+    return reply.code("mode" in data ? 200 : 202).send({ data });
   });
 
   app.post<{ Body: FocusInput & { title: string; question_md: string; origin_refs: Ref[]; checkpoint: Checkpoint } }>(
@@ -388,13 +466,13 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
   app.get<{ Params: { id: string }; Querystring: { cursor?: string } }>(prefix + "/nodes/:id/records", {
     schema: { ...nodeParam, querystring: object({ cursor: id }, []) },
   }, async (request) => ({
-    data: await read((client) => nodeHistory(client, learner, request.params.id, request.query.cursor)),
+    data: await read(request, (client) => nodeHistory(client, learner, request.params.id, request.query.cursor)),
   }));
 
   app.get<{ Params: { id: string }; Querystring: { after?: string } }>(prefix + "/nodes/:id/related", {
     schema: { ...nodeParam, querystring: object({ after: id }, []) },
   }, async (request) => ({
-    data: await read((client) => readRelated(client, learner, request.params.id, request.query.after)),
+    data: await read(request, (client) => readRelated(client, learner, request.params.id, request.query.after)),
   }));
 
   app.put<{ Params: { id: string }; Body: { completed: boolean } }>(prefix + "/nodes/:id/completion", {
@@ -404,7 +482,7 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
   }));
 
   app.get<{ Params: { id: string } }>(prefix + "/jobs/:id", { schema: nodeParam }, async (request) => ({
-    data: await read((client) => getJob(client, learner, request.params.id)),
+    data: await read(request, (client) => getJob(client, learner, request.params.id)),
   }));
 
   app.post<{ Params: { id: string } }>(prefix + "/jobs/:id/retry", { schema: nodeParam }, async (request, reply) => {

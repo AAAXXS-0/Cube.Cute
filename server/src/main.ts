@@ -1,5 +1,6 @@
 import { buildApp } from "./app.ts";
 import { database } from "./db.ts";
+import { runExamClock } from "./exams.ts";
 import { createGoalProvider } from "./goal-provider.ts";
 import { runWorker } from "./jobs.ts";
 import { createKeeperProvider } from "./keeper.ts";
@@ -45,7 +46,10 @@ try {
     pool, provider, stop.signal, (error) => app.log.error({ err: error, lane }, "Job worker error"),
     textbookProvider, goalProvider, teacherProvider, { lane, keeper: keeperProvider },
   );
-  worker = Promise.all([startWorker("learning"), startWorker("keeper")]);
+  worker = Promise.all([
+    startWorker("learning"), startWorker("keeper"),
+    runExamClock(pool, stop.signal, (error) => app.log.error(error, "Exam clock error")),
+  ]);
   process.once("SIGINT", () => { void app.close(); });
   process.once("SIGTERM", () => { void app.close(); });
 } catch (error) {

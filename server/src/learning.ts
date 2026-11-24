@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
-import { checkCheckpoint, checkRefs, getFocus, getVersion, putVersion, readRef, requireNode } from "./db.ts";
+import { checkCheckpoint, checkRefs, getFocus, getVersion, putVersion, readRef, requireNode, writeFocus } from "./db.ts";
 import { ApiError, canonicalJson, versionRef } from "./model.ts";
 import type { Checkpoint, Focus, Independence, Ref, ResumeRequest, StudyNode, StudyRecord, StudyRoute, TeacherInput } from "./model.ts";
 import { enqueue, publicJobColumns } from "./jobs.ts";
@@ -24,16 +24,6 @@ async function storedCheckpoint(client: PoolClient, learner: string, nodeId: str
     [learner, nodeId],
   );
   return rows[0]?.checkpoint ?? { section_id: "start" };
-}
-
-async function writeFocus(client: PoolClient, learner: string, focus: Focus): Promise<void> {
-  await client.query("UPDATE learner_focus SET focus = $2 WHERE learner_id = $1", [learner, focus]);
-  await client.query(
-    `INSERT INTO node_checkpoints (learner_id, graph_id, node_id, checkpoint)
-     VALUES ($1, $2, $3, $4)
-     ON CONFLICT (learner_id, node_id) DO UPDATE SET checkpoint = excluded.checkpoint`,
-    [learner, focus.graph_id, focus.node_id, focus.checkpoint],
-  );
 }
 
 export async function startFocus(

@@ -42,6 +42,16 @@ export async function getFocus(client: PoolClient, learner: string, lock = false
   return rows[0]?.focus ?? null;
 }
 
+export async function writeFocus(client: PoolClient, learner: string, focus: Focus): Promise<void> {
+  await client.query("UPDATE learner_focus SET focus = $2 WHERE learner_id = $1", [learner, focus]);
+  await client.query(
+    `INSERT INTO node_checkpoints (learner_id, graph_id, node_id, checkpoint)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (learner_id, node_id) DO UPDATE SET checkpoint = excluded.checkpoint`,
+    [learner, focus.graph_id, focus.node_id, focus.checkpoint],
+  );
+}
+
 export async function getVersion<T extends Versioned>(
   client: PoolClient,
   learner: string,

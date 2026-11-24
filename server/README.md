@@ -94,6 +94,20 @@ API 默认监听 `http://127.0.0.1:3000/api/v1`。本轮使用服务端配置的
 
 后端按已发布节点的标题和术语匹配考查资料，并补齐必要前置。没有匹配到具体章节时，结果标明教材基础。少于 7 天返回带原文和节点入口的 `study_checklist`，至少 7 天发布独立的限时路线。路线沿用同一节点 ID，完成与取消会反映在引用该节点的各条路线里。
 
+## 计时自测
+
+样例装载包含 `node_e` 的 DNS 与缓存短测，默认 600 秒。使用 `GET /exams/node_e/preview` 获取规则、范围和 `preview_revision`。用 `POST /exams/node_e/start` 提交 `confirmed: true`、预览版本和当前焦点版本，开考后才通过场次接口收到题面。
+
+| 操作 | 接口和结果 |
+| --- | --- |
+| 刷新或在第二个标签页进入 | `GET /attempts/:id` 返回同一场次、服务端时间、截止时间和已保存作答。 |
+| 保存解答 | `PUT /attempts/:id/answers/:item_id` 带 `body_md` 和 `base_revision`。首次作答用 `null`。版本冲突时回读当前作答。 |
+| 阅读或提问 | 开考后焦点锁定，只开放本场许可的整份资料版本。问答接口直接返回 `mode: "exam_rules"` 和规则提示。 |
+| 报告题面问题 | `POST /attempts/:id/reports` 带 `item_id`、`concern_md`，留存报告和当时题面版本。 |
+| 交卷 | `POST /attempts/:id/submit` 带 `confirmed: true`，或由后台时钟到点结束。场次保留最终作答和题面，考后可在场次详情查看参考解析。 |
+
+场次结束时焦点仍在自测节点，锁已解除。后台时钟无需网页在线，服务重启后也能从数据库补齐过期场次。下面的回归覆盖闭卷和整份资料授权的开卷设置。开考前规则协商、后台勘误或作废，以及交卷后逐题对话仍待接入。
+
 ## 教学工作流
 
 `WORKFLOW_MODE=mock` 是默认联调模式。普通问答和核查返回明确标记的联调答复。支线续学使用同一份响应校验，对共享样例中两份支线成果返回不同解释和对应版本引用。
@@ -112,6 +126,7 @@ npm.cmd run test:b1
 npm.cmd run test:b2
 npm.cmd run test:goal
 npm.cmd run test:feedback
+npm.cmd run test:exams
 ```
 
 测试覆盖 A/B/S 焦点和出处、重复请求、焦点及记录版本冲突、重启后执行已排队任务、两种支线成果、无效工作流输出重试和 worker 中断后接管。临时 schema 在测试退出时移除。

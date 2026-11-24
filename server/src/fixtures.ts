@@ -2,9 +2,17 @@ import { readFile } from "node:fs/promises";
 import type { EvidenceDraft, FeedbackDraft, Focus, RelatedDraft, RelatedSuggestion, ResumeRequest, Source, StudyGraph, StudyNode, StudyRecord, StudyRoute } from "./model.ts";
 import type { TextbookPlan } from "./plan-validation.ts";
 import type { GoalPlan } from "./goal-provider.ts";
+import type { ExamItem, ExamPreview } from "./exams.ts";
 
 interface Sample {
   sources: Source[];
+  exam_flow: {
+    preview: { response: { data: ExamPreview & { preview_revision: number } } };
+    start: { response: { data: {
+      attempt: { node_id: string; question_set_revision: number };
+      items: Omit<ExamItem, "solution_md">[];
+    } } };
+  };
   feedback_case: {
     submitted: StudyRecord;
     revised_after_hint: StudyRecord;

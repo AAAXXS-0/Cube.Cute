@@ -7,7 +7,7 @@ import { fixture, miniTextbook } from "./fixtures.ts";
 export async function migrate(pool: Pool): Promise<void> {
   const versions = [
     "001-b1", "002-textbook-import", "003-route-proposals", "004-goal-learning",
-    "005-learning-feedback", "006-keeper-related",
+    "005-learning-feedback", "006-keeper-related", "007-timed-exams",
   ];
   await transaction(pool, async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(1721001)");
@@ -39,6 +39,20 @@ export async function seed(pool: Pool, learner: string): Promise<void> {
     }
     for (const route of routes) {
       await putVersion(client, learner, graph.id, "route", route, null, true);
+    }
+    const examTable = await client.query<{ exists: boolean }>("SELECT to_regclass('exam_definitions') IS NOT NULL AS exists");
+    if (examTable.rows[0].exists) {
+      const { preview_revision, ...preview } = fixture.exam_flow.preview.response.data;
+      const { attempt, items } = fixture.exam_flow.start.response.data;
+      const sampleSolutions: Record<string, string> = {
+        item_dns_ttl: "可能。缓存从 12:00:00 起有效 120 秒，到 12:02:00 才到期。12:01:30 还有 30 秒，递归解析器仍可能用旧缓存作答。",
+      };
+      await client.query(
+        `INSERT INTO exam_definitions (learner_id, graph_id, node_id, preview_revision, question_set_revision, preview, items)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING`,
+        [learner, graph.id, attempt.node_id, preview_revision, attempt.question_set_revision, preview,
+          JSON.stringify(items.map((item) => ({ ...item, solution_md: sampleSolutions[item.id] })))],
+      );
     }
     const goal = fixture.goal_flow;
     const goalGraph = await client.query(
