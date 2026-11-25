@@ -104,6 +104,43 @@ test('reviews individual fractions independently of the continuation', async ({ 
   await expect(source(page)).toHaveValue(/\$\\frac\{1\}\{x\}\$ 的导数、2\/x 的积分和 3\/x 的极限/)
 })
 
+test('reviews extra LaTeX backslashes after accepting a continuation', async ({ page }) => {
+  const original = String.raw`\\\int x^n dx = \\\frac{x^{n+1}}{n+1} + C`
+  const repaired = String.raw`\int x^n dx = \frac{x^{n+1}}{n+1} + C`
+  const matrix = String.raw`\begin{pmatrix}a&b\\\frac{1}{2}&d\end{pmatrix}`
+  const prefix = '这个结果揭示了'
+  await page.route('**/api/study-markdown-connections', (route) => route.fulfill({
+    json: { activeId: 'fake', connections: [{ id: 'fake', name: '测试', url: 'https://example.com/v1', model: 'fake', hasKey: false }] },
+  }))
+  await page.route('**/api/study-markdown-assistant?*', (route) => route.fulfill({
+    json: { result: route.request().postDataJSON().prefix === prefix
+      ? `幂函数积分公式 $${original}$ 在 $n=-1$ 时的特殊情况`
+      : null },
+  }))
+  await openDraft(page, `行内矩阵 $${matrix}$`)
+  await visualTab(page).click()
+  await visual(page).press('Control+End')
+  await page.keyboard.press('Enter')
+  await page.keyboard.insertText(prefix)
+  await page.keyboard.press('Alt+Enter')
+  await expect(visual(page).locator('.study-completion-ghost')).toContainText('幂函数积分公式')
+  await expect(page.getByText('上文有', { exact: false })).toHaveCount(0)
+  await page.keyboard.press('Tab')
+  await page.keyboard.insertText('，接着讨论。')
+  await expect(page.getByText('上文有 1 处建议', { exact: false })).toBeVisible()
+
+  await page.keyboard.press('Alt+Enter')
+  const review = page.getByRole('region', { name: '前序文本检查' })
+  await expect(review.locator('code')).toHaveText(original)
+  await expect(review.getByText('疑似多余反斜杠', { exact: false })).toBeVisible()
+  await expect(review.locator('.katex-html .mfrac')).toBeVisible()
+  await review.getByRole('button', { name: '采纳 公式修复' }).click()
+  await sourceTab(page).click()
+  const markdown = await source(page).inputValue()
+  expect(markdown).toContain(`$${repaired}$ 在 $n=-1$ 时的特殊情况，接着讨论。`)
+  expect(markdown).toContain(`$${matrix}$`)
+})
+
 test('reviews and applies formatting from the visual editor', async ({ page }) => {
   const draft = '标题：实验\n\n1）读取输入\n2）查看结果\n\nprint("完成")\n'
   await openDraft(page, draft)
@@ -361,10 +398,7 @@ test('adds, tests and enables a model from the UI and accepts its LaTeX', async 
     await page.keyboard.press('Tab')
     await sourceTab(page).click()
     await expect(source(page)).toHaveValue(/Write the function \$\\frac\{1\}\{1\+x\^2\}\$ then simplify\./)
-    expect(calls.some((content) => {
-      const { prefix, suffix } = JSON.parse(content)
-      return prefix === 'Write the function' && suffix === 'then simplify.'
-    })).toBe(true)
+    expect(calls.some((content) => content.includes('<prefix>Write the function</prefix>\n<suffix>then simplify.</suffix>'))).toBe(true)
 
     await page.reload()
     await expect(page.locator('[data-part="provider"]')).toContainText('本机测试模型')

@@ -9,7 +9,7 @@ import { ConnectionInputError, createModelConnectionStore, type ModelSettings } 
 class ModelResponseError extends Error {}
 
 const prompt = {
-  complete: '你是学习笔记的行内补全。参考 heading 和 context，把 prefix 当作光标前的草稿，把 suffix 当作已经存在的光标后文。使用相同语言，只返回适合插在两者之间的一小段，保留衔接所需的空格和标点。不要重复前文或后文，不要换行。遇到数学公式、积分、分数、求和等，返回用单美元符号包裹的完整 KaTeX 公式，例如 $\\frac{a}{b}$。无法判断时返回空字符串。',
+  complete: String.raw`你是学习笔记的行内补全。参考 <heading> 和 <context>，把 <prefix> 当作光标前的草稿，把 <suffix> 当作已经存在的光标后文。使用相同语言，只返回适合插在两者之间的一小段，保留衔接所需的空格和标点。不要重复前文或后文，不要换行。数学公式用一对单美元符号包住。LaTeX 命令直接写成 \int 或 \frac，每条命令用一个反斜杠引出，例如 $\frac{a}{b}$。无法判断时返回空字符串。`,
   format: '你是 Markdown 排版工具。保留原文的文字、事实、链接和既有代码，只整理标题、列表、引用、段落，并用正确语言的围栏包住裸代码。不扩充内容。直接返回完整 Markdown，不要在整篇内容外加代码围栏。',
   diagram: '把给出的学习笔记流程转换为 Mermaid flowchart TD。按照原文建立步骤、条件和分支，避免加入原文未说明的步骤。节点 ID 用字母数字，标签放在双引号中，保留原语言。只返回 Mermaid 代码正文。如果缺少步骤，返回空字符串。',
 }
@@ -18,9 +18,12 @@ export async function requestModel(
   settings: ModelSettings, input: AssistantRequest, signal: AbortSignal, observe?: (metrics: UpstreamMetrics) => void,
 ): Promise<string | null> {
   const action = input.action
-  const content = action === 'complete' ? JSON.stringify({
-    context: input.context, heading: input.heading, prefix: input.prefix, suffix: input.suffix,
-  })
+  const content = action === 'complete' ? [
+    `<heading>${input.heading ?? ''}</heading>`,
+    `<context>${input.context}</context>`,
+    `<prefix>${input.prefix}</prefix>`,
+    `<suffix>${input.suffix ?? ''}</suffix>`,
+  ].join('\n')
     : action === 'format' ? normalizeLooseMarkdown(input.markdown) : input.description
   const model = action === 'complete' ? settings.completionModel || settings.model : settings.model
   const host = new URL(settings.url).hostname

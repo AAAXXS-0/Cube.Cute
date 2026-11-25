@@ -63,17 +63,22 @@ test('preserves inline and display LaTeX when formatting Markdown', async () => 
 
 test('sends the server-side model a continuation request and rejects truncated replies', async (context) => {
   const settings = { url: 'https://model.example.invalid/chat/completions', model: 'test-model', key: 'test-key' }
+  const formula = String.raw`$\frac{a}{b}$`
   const fetchMock = context.mock.method(globalThis, 'fetch', async (url: RequestInfo | URL, config?: RequestInit) => {
     assert.equal(url, settings.url)
     assert.equal(new Headers(config?.headers).get('Authorization'), 'Bearer test-key')
     const request = JSON.parse(String(config?.body))
     assert.equal(request.model, settings.model)
-    assert.deepEqual(JSON.parse(request.messages[1].content), {
-      context: '前文', heading: '公式练习', prefix: '光标前的文字', suffix: '已有后文',
-    })
+    assert.ok(request.messages[0].content.includes(formula))
+    assert.equal(request.messages[1].content, [
+      '<heading>公式练习</heading>',
+      `<context>前文 ${formula}</context>`,
+      '<prefix>光标前的文字</prefix>',
+      '<suffix>已有后文</suffix>',
+    ].join('\n'))
     return Response.json({ choices: [{ message: { content: ' 继续写' }, finish_reason: 'stop' }] })
   })
-  const input = { action: 'complete', prefix: '光标前的文字', suffix: '已有后文', context: '前文', heading: '公式练习' } as const
+  const input = { action: 'complete', prefix: '光标前的文字', suffix: '已有后文', context: `前文 ${formula}`, heading: '公式练习' } as const
   assert.equal(await requestModel(settings, input, new AbortController().signal), ' 继续写')
   fetchMock.mock.mockImplementationOnce(async () => Response.json({ choices: [{ finish_reason: 'length', message: { content: '半句话' } }] }))
   await assert.rejects(() => requestModel(settings, input, new AbortController().signal), /不完整/)
