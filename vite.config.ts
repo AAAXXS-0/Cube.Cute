@@ -6,6 +6,7 @@ const localEditor = { host: '127.0.0.1', port: 4178, strictPort: true }
 
 export default defineConfig(({ mode }) => ({
   base: './',
+  build: { rollupOptions: { input: { editor: resolve('index.html'), diagnostics: resolve('dev.html') } } },
   define: {
     __VUE_OPTIONS_API__: true,
     __VUE_PROD_DEVTOOLS__: false,

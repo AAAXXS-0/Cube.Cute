@@ -4,6 +4,7 @@ import { Plugin, PluginKey, TextSelection } from '@milkdown/kit/prose/state'
 import { Decoration, DecorationSet, type EditorView } from '@milkdown/kit/prose/view'
 import { $prose } from '@milkdown/kit/utils'
 import type { MarkdownAssistant } from './assistant.ts'
+import type { ObserveActivity } from './diagnostics.ts'
 
 interface Suggestion {
   position: number
@@ -12,6 +13,7 @@ interface Suggestion {
 }
 
 export const suggestionKey = new PluginKey<Suggestion | null>('study-markdown-completion')
+const completionDelayMs = 250
 
 function leafText(node: Node): string {
   return node.type.name === 'math_inline' ? `$${node.attrs.value}$` : '\n'
@@ -47,6 +49,7 @@ export function earlierText(doc: Node, before: number): string {
 interface InlineAssistantOptions {
   assistant: () => MarkdownAssistant
   completionEnabled: () => boolean
+  observeActivity?: ObserveActivity
   onDiagramCue: (description: string) => void
   onCompletionError: () => void
 }
@@ -95,35 +98,55 @@ export function inlineAssistant(options: InlineAssistantOptions) {
       const suffix = cursor.parent.textBetween(cursor.parentOffset, cursor.parent.content.size, '\n', leafText).slice(0, 500)
       const isCurrent = () => !view.isDestroyed && !composing && !view.composing && view.hasFocus()
         && options.completionEnabled() && view.state.doc === doc && view.state.selection.eq(selection)
+      const queuedAt = performance.now()
 
       timer = window.setTimeout(async () => {
         if (!isCurrent()) return
         const controller = new AbortController()
         request = controller
+        const activity = options.observeActivity?.({
+          action: 'complete', source: activeAssistant.source ?? 'host', waitMs: Math.round(performance.now() - queuedAt),
+        })
         try {
           const result = await activeAssistant.complete({
             prefix: prefix.slice(-1800),
             suffix: suffix || undefined,
             ...sectionContext(doc, cursor.before(1)),
-          }, controller.signal)
+          }, controller.signal, activity?.receive)
           const firstLine = result?.split(/\r?\n/, 1)[0] ?? ''
           const line = suffix ? firstLine : firstLine.trimEnd()
-          if (!line.trim() || controller.signal.aborted || !isCurrent()) return
+          if (controller.signal.aborted || !isCurrent()) {
+            activity?.finish('cancelled')
+            return
+          }
+          if (!line.trim()) {
+            activity?.finish('empty', '没有可显示的补全')
+            return
+          }
           const content = line.length <= 600 ? formulaContent(line) : undefined
-          if (!content && line.includes('$\\')) return
+          if (!content && line.includes('$\\')) {
+            activity?.finish('error', '补全未能解析为完整公式')
+            return
+          }
           const suggestion: Suggestion = { position: cursor.pos, text: Array.from(line).slice(0, 140).join('') }
           if (content) {
             const preview = document.createDocumentFragment()
             DOMSerializer.fromSchema(view.state.schema).serializeFragment(content, {}, preview)
-            if (preview.querySelector('.katex-error')) return
+            if (preview.querySelector('.katex-error')) {
+              activity?.finish('error', '公式无法渲染')
+              return
+            }
             suggestion.formula = { content, preview }
             suggestion.text = line
           }
           view.dispatch(view.state.tr.setMeta(suggestionKey, suggestion))
+          activity?.finish('success', '已显示建议')
         } catch {
-          if (immediate && !controller.signal.aborted) options.onCompletionError()
+          const cancelled = controller.signal.aborted || !isCurrent()
+          activity?.finish(cancelled ? 'cancelled' : 'error')
+          if (immediate && !cancelled) options.onCompletionError()
         }
-      }, immediate ? 0 : 650)
+      }, immediate ? 0 : completionDelayMs)
     }
 
     return new Plugin<Suggestion | null>({

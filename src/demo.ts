@@ -1,4 +1,5 @@
 import { fencedCode } from './assistant.ts'
+import { recordActivity } from './diagnostics.ts'
 import { mountStudyMarkdownEditor } from './editor.ts'
 import { prepareModelSettings } from './model-settings.ts'
 import './demo.css'
@@ -82,6 +83,7 @@ async function start() {
     markdown: current().markdown,
     assistant: modelSettings.assistant,
     onChange: saveDraft,
+    observeActivity: recordActivity,
   })
   modelSettings.onChange(editor.setAssistant)
 

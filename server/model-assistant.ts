@@ -1,7 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin, ViteDevServer } from 'vite'
 import { normalizeLooseMarkdown, type AssistantRequest } from '../src/assistant.ts'
-import type { ModelConnectionDraft, ModelConnectionRequest } from '../src/model-connection-types.ts'
+import type { UpstreamMetrics } from '../src/diagnostics.ts'
+import { isCompletionReasoning, type ModelConnectionDraft, type ModelConnectionRequest } from '../src/model-connection-types.ts'
+import { pickCompletionReasoning, reasoningParameters } from './completion-reasoning.ts'
 import { ConnectionInputError, createModelConnectionStore, type ModelSettings } from './model-connections.ts'
 
 class ModelResponseError extends Error {}
@@ -12,33 +14,57 @@ const prompt = {
   diagram: '把给出的学习笔记流程转换为 Mermaid flowchart TD。按照原文建立步骤、条件和分支，避免加入原文未说明的步骤。节点 ID 用字母数字，标签放在双引号中，保留原语言。只返回 Mermaid 代码正文。如果缺少步骤，返回空字符串。',
 }
 
-export async function requestModel(settings: ModelSettings, input: AssistantRequest, signal: AbortSignal): Promise<string | null> {
+export async function requestModel(
+  settings: ModelSettings, input: AssistantRequest, signal: AbortSignal, observe?: (metrics: UpstreamMetrics) => void,
+): Promise<string | null> {
   const action = input.action
   const content = action === 'complete' ? JSON.stringify({
     context: input.context, heading: input.heading, prefix: input.prefix, suffix: input.suffix,
   })
     : action === 'format' ? normalizeLooseMarkdown(input.markdown) : input.description
-  const response = await fetch(settings.url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(settings.key ? { Authorization: `Bearer ${settings.key}` } : {}),
-    },
-    body: JSON.stringify({
-      model: settings.model,
-      messages: [{ role: 'system', content: prompt[action] }, { role: 'user', content }],
-      max_tokens: { complete: 240, format: 8000, diagram: 1500 }[action],
-      stream: false,
-    }),
-    signal,
-  })
-  if (!response.ok) throw new ModelResponseError(`模型服务返回 HTTP ${response.status}。`)
-  const body = await response.json()
-  const choice = body.choices?.[0]
-  if (choice?.finish_reason === 'length') throw new ModelResponseError('模型结果不完整。')
-  const result = choice?.message?.content
-  if (typeof result !== 'string') throw new ModelResponseError('模型响应缺少文本。')
-  return result.trim() ? result : null
+  const model = action === 'complete' ? settings.completionModel || settings.model : settings.model
+  const host = new URL(settings.url).hostname
+  const reasoning = action === 'complete' ? pickCompletionReasoning(host, model, settings.completionReasoning) : undefined
+  const maxTokens = { complete: 128, format: 8000, diagram: 1500 }[action]
+  const tokenLimit = host === 'api.openai.com' ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens }
+  const metrics: UpstreamMetrics = { durationMs: 0, reasoning }
+  const started = performance.now()
+  try {
+    const response = await fetch(settings.url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(settings.key ? { Authorization: `Bearer ${settings.key}` } : {}),
+      },
+      body: JSON.stringify({
+        model,
+        messages: [{ role: 'system', content: prompt[action] }, { role: 'user', content }],
+        ...tokenLimit,
+        ...(reasoning ? reasoningParameters[reasoning] : {}),
+        stream: false,
+      }),
+      signal,
+    })
+    metrics.status = response.status
+    if (!response.ok) throw new ModelResponseError(`模型服务返回 HTTP ${response.status}。`)
+    const body = await response.json()
+    const choice = body?.choices?.[0]
+    const message = choice?.message
+    const count = body?.usage?.completion_tokens_details?.reasoning_tokens ?? body?.usage?.reasoning_tokens
+    if (typeof count === 'number' && Number.isFinite(count) && count >= 0) metrics.reasoningTokens = count
+    metrics.returnedReasoning = [message?.reasoning_content, message?.reasoning].some((value) => typeof value === 'string' && value.trim().length > 0)
+      || (Array.isArray(message?.reasoning_details) && message.reasoning_details.length > 0)
+    if (choice?.finish_reason === 'length') {
+      metrics.truncated = true
+      throw new ModelResponseError('模型结果不完整。')
+    }
+    const result = message?.content
+    if (typeof result !== 'string') throw new ModelResponseError('模型响应缺少文本。')
+    return result.trim() ? result : null
+  } finally {
+    metrics.durationMs = Math.round(performance.now() - started)
+    observe?.(metrics)
+  }
 }
 
 function isRequest(value: unknown): value is AssistantRequest {
@@ -88,6 +114,16 @@ function modelError(error: unknown) {
   return '无法连接模型服务，请检查接口地址。'
 }
 
+async function replyWithModel(response: ServerResponse, settings: ModelSettings, input: AssistantRequest, connectionTest = false) {
+  let upstream: UpstreamMetrics | undefined
+  try {
+    const result = await requestModel(settings, input, requestSignal(response), (metrics) => { upstream = metrics })
+    return reply(response, 200, { ...(connectionTest ? { ok: true } : { result }), upstream })
+  } catch (error) {
+    return reply(response, 502, { error: modelError(error), upstream })
+  }
+}
+
 function modelMiddleware(current: (id?: string) => ModelSettings | undefined) {
   return async (request: IncomingMessage, response: ServerResponse) => {
     if (!localRequest(request)) return reply(response, 403, { error: '请从此编辑器的本机页面使用模型。' })
@@ -107,12 +143,7 @@ function modelMiddleware(current: (id?: string) => ModelSettings | undefined) {
     catch { return reply(response, 400, { error: '请求不是有效的 JSON，或内容过长。' }) }
     if (!isRequest(input)) return reply(response, 400, { error: '请求参数不完整，或内容过长。' })
 
-    try {
-      const result = await requestModel(settings, input, requestSignal(response))
-      return reply(response, 200, { result })
-    } catch (error) {
-      return reply(response, 502, { error: modelError(error) })
-    }
+    return replyWithModel(response, settings, input)
   }
 }
 
@@ -121,6 +152,8 @@ function isDraft(value: unknown): value is ModelConnectionDraft {
   const draft = value as Partial<ModelConnectionDraft>
   return typeof draft.name === 'string' && typeof draft.url === 'string' && typeof draft.model === 'string'
     && (draft.id === undefined || typeof draft.id === 'string') && (draft.key === undefined || typeof draft.key === 'string')
+    && (draft.completionModel === undefined || typeof draft.completionModel === 'string')
+    && (draft.completionReasoning === undefined || isCompletionReasoning(draft.completionReasoning))
 }
 
 function isConnectionRequest(value: unknown): value is ModelConnectionRequest {
@@ -152,12 +185,7 @@ function connectionMiddleware(store: ReturnType<typeof createModelConnectionStor
       if (input.action === 'activate') return reply(response, 200, store.activate(input.id))
       if (input.action === 'save') return reply(response, 200, store.save(input.draft))
       const settings = store.forTest('id' in input ? input.id : input.draft)
-      try {
-        await requestModel(settings, { action: 'complete', prefix: '请回复连接成功', context: '' }, requestSignal(response))
-        return reply(response, 200, { ok: true })
-      } catch (error) {
-        return reply(response, 502, { error: modelError(error) })
-      }
+      return replyWithModel(response, settings, { action: 'complete', prefix: '请回复连接成功', context: '' }, true)
     } catch (error) {
       if (error instanceof ConnectionInputError) return reply(response, 400, { error: error.message })
       return reply(response, 500, { error: '无法读写模型连接配置。' })
@@ -168,7 +196,12 @@ function connectionMiddleware(store: ReturnType<typeof createModelConnectionStor
 export function markdownAssistantPlugin(env: Record<string, string>, connectionsFile?: string): Plugin {
   const url = env.MARKDOWN_AI_CHAT_URL?.trim()
   const model = env.MARKDOWN_AI_MODEL?.trim()
-  const store = createModelConnectionStore(connectionsFile, url && model ? { url, model, key: env.MARKDOWN_AI_API_KEY } : undefined)
+  const completionReasoning = env.MARKDOWN_AI_COMPLETION_REASONING?.trim()
+  const store = createModelConnectionStore(connectionsFile, url && model ? {
+    url, model, key: env.MARKDOWN_AI_API_KEY,
+    completionModel: env.MARKDOWN_AI_COMPLETION_MODEL?.trim() || undefined,
+    completionReasoning: isCompletionReasoning(completionReasoning) ? completionReasoning : undefined,
+  } : undefined)
   function setup({ middlewares }: Pick<ViteDevServer, 'middlewares'>) {
     middlewares.use('/api/study-markdown-connections', connectionMiddleware(store))
     middlewares.use('/api/study-markdown-assistant', modelMiddleware(store.current))

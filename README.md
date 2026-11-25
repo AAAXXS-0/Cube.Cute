@@ -15,6 +15,8 @@ npm start
 
 在同一页面写笔记和配置模型。[打开编辑器](http://127.0.0.1:4178/)
 
+编辑器顶栏的「开发诊断」在新标签页打开。回到编辑器触发补全、整理或绘图，诊断页会更新执行状态、输入等待、执行耗时、上游耗时和 HTTP 状态。补全行还会显示发送的思考设置，以及服务商有返回时的思考 token。记录仅保存元数据，保留在当前浏览器。 [开发诊断](http://127.0.0.1:4178/dev.html)
+
 需要热更新时，先停止当前服务，再运行 `npm run dev`。它使用同一个地址和浏览器草稿。旧版 `5178` 下的草稿可临时用 `npm run dev -- --port 5178` 打开，再下载为 `.md` 导入日常页面。
 
 ## 体验编辑流程
@@ -32,12 +34,16 @@ npm start
 
 点右上角「模型接入」→「新增连接」，填写服务地址、模型 ID 和 API Key。支持 Chat Completions 的基础地址或完整接口地址，API Key 可按服务商要求填写。先点「测试连接」，再点「保存并启用」。连接保存在本机，当前页立即生效。可从「当前连接」切换已保存的模型或回到本地规则。
 
+「补全专用模型」可填同一服务地址下响应更快的模型 ID，留空则使用上方模型。「补全思考模式」默认按服务地址和模型匹配已知的关闭参数。自定义网关可手动选服务支持的参数，或选择「沿用服务默认」。这些设置用于行内补全和「测试连接」，整理和绘图使用主模型。 [DeepSeek 思考设置](https://api-docs.deepseek.com/guides/thinking_mode/) · [OpenRouter 思考设置](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens) · [通义千问思考设置](https://www.alibabacloud.com/help/en/model-studio/deep-thinking.md) · [OpenAI 思考选项](https://developers.openai.com/api/docs/guides/reasoning?api-mode=chat)
+
 已有 `.env.local` 配置会显示为「环境变量连接」。页面新增的连接单独保存在编辑器目录下，供下次启动使用。
 
 ```dotenv
 MARKDOWN_AI_CHAT_URL=https://your-provider.example/v1/chat/completions
 MARKDOWN_AI_MODEL=your-model-name
 MARKDOWN_AI_API_KEY=
+MARKDOWN_AI_COMPLETION_MODEL=
+MARKDOWN_AI_COMPLETION_REASONING=auto
 ```
 
 本机使用 Ollama 时，接口地址可填 `http://localhost:11434/v1/chat/completions`，模型名填 `ollama list` 中对应的名称，API Key 留空。[Ollama 兼容接口文档](https://docs.ollama.com/api/openai-compatibility#local-server-usage)
@@ -61,6 +67,8 @@ await editor.destroy()
 `setMarkdown()` 可载入一份笔记。切换到另一份笔记时，传 `{ resetHistory: true }` 可开启独立的撤销历史。需要接入宿主服务时，传入实现 `complete`、`format`、`diagram` 的 `assistant`。也可以从 `src/assistant.ts` 引入 `createHttpMarkdownAssistant(endpoint)` 复用 HTTP 客户端。该接口接收 `AssistantRequest` JSON，返回 `{ result: string | null }`。`complete` 可接收光标后文 `suffix` 和小节标题 `heading`，返回可插入光标处的单行文字，可以包含 `$...$` 公式。
 
 ## 验证与构建
+
+每次更新功能时在 [更新日志](CHANGELOG.md) 记录改动和体验步骤。这个编辑器在本目录使用独立的 Git 仓库。
 
 ```sh
 npm test

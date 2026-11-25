@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f6f5fa" />
+    <title>开发诊断 · 学习笔记</title>
+  </head>
+  <body>
+    <header class="demo-header">
+      <div class="demo-header-inner">
+        <div class="demo-brand"><h1>开发诊断</h1></div>
+        <div class="demo-file-actions"><a href="./">返回编辑器</a></div>
+      </div>
+    </header>
+    <main class="demo-main">
+      <section class="dev-panel" aria-label="请求和操作记录">
+        <p id="dev-description"></p>
+        <div class="dev-actions">
+          <label>功能<select id="dev-filter"><option value="">全部</option></select></label>
+          <button id="dev-clear" type="button">清空记录</button>
+        </div>
+        <div class="dev-table-wrap" tabindex="0" role="region" aria-label="诊断记录">
+          <table class="dev-table">
+            <thead>
+              <tr>
+                <th scope="col">时间</th>
+                <th scope="col">功能与执行方式</th>
+                <th scope="col">状态</th>
+                <th scope="col">输入等待</th>
+                <th scope="col">执行耗时</th>
+                <th scope="col">上游耗时</th>
+                <th scope="col">HTTP</th>
+                <th scope="col">思考</th>
+              </tr>
+            </thead>
+            <tbody id="dev-rows"></tbody>
+          </table>
+        </div>
+        <p id="dev-empty" role="status" hidden>这里还没有记录。回编辑器触发一次操作即可查看。</p>
+      </section>
+    </main>
+    <script type="module" src="/src/dev.ts"></script>
+  </body>
+</html>

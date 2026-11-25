@@ -1,3 +1,4 @@
+import { httpMetrics, type ObserveHttp } from './diagnostics.ts'
 import { formulaForCue } from './math-symbols.ts'
 
 export interface CompletionRequest {
@@ -9,9 +10,10 @@ export interface CompletionRequest {
 
 export interface MarkdownAssistant {
   label: string
-  complete(input: CompletionRequest, signal: AbortSignal): Promise<string | null>
-  format(markdown: string, signal: AbortSignal): Promise<string>
-  diagram(description: string, signal: AbortSignal): Promise<string | null>
+  source?: 'local' | 'model'
+  complete(input: CompletionRequest, signal: AbortSignal, observe?: ObserveHttp): Promise<string | null>
+  format(markdown: string, signal: AbortSignal, observe?: ObserveHttp): Promise<string>
+  diagram(description: string, signal: AbortSignal, observe?: ObserveHttp): Promise<string | null>
 }
 
 export type AssistantRequest =
@@ -175,6 +177,7 @@ export function localCompletion({ prefix, context, suffix }: CompletionRequest):
 export function createLocalMarkdownAssistant(): MarkdownAssistant {
   return {
     label: '本地规则',
+    source: 'local',
     async complete(input) { return localCompletion(input) },
     format: formatMarkdown,
     async diagram(description) { return inferFlowchart(description) },
@@ -182,22 +185,24 @@ export function createLocalMarkdownAssistant(): MarkdownAssistant {
 }
 
 export function createHttpMarkdownAssistant(endpoint: string): MarkdownAssistant {
-  async function request(input: AssistantRequest, signal: AbortSignal): Promise<string | null> {
+  async function request(input: AssistantRequest, signal: AbortSignal, observe?: ObserveHttp): Promise<string | null> {
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
       signal,
     })
-    if (!response.ok) throw new Error('写作助手请求失败')
-    const body = await response.json()
+    const body = await response.json().catch(() => null)
+    if (observe) observe(httpMetrics(response, body))
+    if (!response.ok || !body) throw new Error('写作助手请求失败')
     return typeof body.result === 'string' ? body.result : null
   }
 
   return {
     label: '模型辅助',
-    complete: (input, signal) => request({ action: 'complete', ...input }, signal),
-    format: async (markdown, signal) => (await request({ action: 'format', markdown }, signal)) ?? markdown,
-    diagram: (description, signal) => request({ action: 'diagram', description }, signal),
+    source: 'model',
+    complete: (input, signal, observe) => request({ action: 'complete', ...input }, signal, observe),
+    format: async (markdown, signal, observe) => (await request({ action: 'format', markdown }, signal, observe)) ?? markdown,
+    diagram: (description, signal, observe) => request({ action: 'diagram', description }, signal, observe),
   }
 }

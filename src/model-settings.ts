@@ -1,5 +1,6 @@
 import { createHttpMarkdownAssistant, createLocalMarkdownAssistant, type MarkdownAssistant } from './assistant.ts'
-import type { ModelConnection, ModelConnectionDraft, ModelConnectionRequest, ModelConnections } from './model-connection-types.ts'
+import { httpMetrics, recordActivity } from './diagnostics.ts'
+import type { CompletionReasoning, ModelConnection, ModelConnectionDraft, ModelConnectionRequest, ModelConnections } from './model-connection-types.ts'
 
 const local = createLocalMarkdownAssistant()
 
@@ -15,6 +16,8 @@ export async function prepareModelSettings() {
   const name = get<HTMLInputElement>('model-name')
   const serviceUrl = get<HTMLInputElement>('model-url')
   const model = get<HTMLInputElement>('model-id')
+  const completionModel = get<HTMLInputElement>('completion-model')
+  const completionReasoning = get<HTMLSelectElement>('completion-reasoning')
   const key = get<HTMLInputElement>('model-key')
   const clearKey = get<HTMLInputElement>('clear-model-key')
   const clearLabel = get('clear-model-key-label')
@@ -27,12 +30,20 @@ export async function prepareModelSettings() {
   let onAssistantChange: ((assistant: MarkdownAssistant) => void) | undefined
 
   async function request<T>(payload?: ModelConnectionRequest): Promise<T> {
-    const response = await fetch(connectionEndpoint, payload ? {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(35000),
-    } : { signal: AbortSignal.timeout(1500) })
-    const data = await response.json().catch(() => null)
-    if (!response.ok || !data) throw new Error(typeof data?.error === 'string' ? data.error : '模型连接暂时不可用。')
-    return data as T
+    const activity = recordActivity({ action: payload ? `models-${payload.action}` : 'models-read', source: 'settings' })
+    try {
+      const response = await fetch(connectionEndpoint, payload ? {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(35000),
+      } : { signal: AbortSignal.timeout(1500) })
+      const data = await response.json().catch(() => null)
+      activity.receive(httpMetrics(response, data))
+      if (!response.ok || !data) throw new Error(typeof data?.error === 'string' ? data.error : '模型连接暂时不可用。')
+      activity.finish('success')
+      return data as T
+    } catch (error) {
+      activity.finish('error')
+      throw error
+    }
   }
 
   function assistant() {
@@ -63,6 +74,8 @@ export async function prepareModelSettings() {
     name.value = connection?.name ?? ''
     serviceUrl.value = connection?.url ?? ''
     model.value = connection?.model ?? ''
+    completionModel.value = connection?.completionModel ?? ''
+    completionReasoning.value = connection?.completionReasoning ?? 'auto'
     key.value = ''
     key.placeholder = connection?.hasKey ? '已保存，留空沿用' : '无需鉴权可留空'
     clearKey.checked = false
@@ -78,7 +91,11 @@ export async function prepareModelSettings() {
   }
 
   function draft(): ModelConnectionDraft {
-    return { id: editing?.id, name: name.value, url: serviceUrl.value, model: model.value, key: clearKey.checked ? '' : key.value || undefined }
+    return {
+      id: editing?.id, name: name.value, url: serviceUrl.value, model: model.value,
+      key: clearKey.checked ? '' : key.value || undefined,
+      completionModel: completionModel.value, completionReasoning: completionReasoning.value as CompletionReasoning,
+    }
   }
 
   async function run(message: string, action: () => Promise<void>) {

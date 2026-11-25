@@ -21,6 +21,7 @@ import { Selection, TextSelection } from '@milkdown/kit/prose/state'
 import { callCommand, replaceAll } from '@milkdown/kit/utils'
 import './editor.css'
 import { createLocalMarkdownAssistant, fencedCode, type MarkdownAssistant } from './assistant.ts'
+import type { ObserveActivity } from './diagnostics.ts'
 import { showFormatDiff } from './format-review.ts'
 import { earlierText, inlineAssistant, suggestionKey } from './inline-assistant.ts'
 import { searchMathSymbols, type MathChoice } from './math-symbols.ts'
@@ -30,6 +31,7 @@ export interface StudyMarkdownEditorOptions {
   markdown?: string
   assistant?: MarkdownAssistant
   onChange?: (markdown: string) => void
+  observeActivity?: ObserveActivity
 }
 
 export interface StudyMarkdownEditor {
@@ -147,7 +149,7 @@ const layout = `
 
 export async function mountStudyMarkdownEditor(
   root: HTMLElement,
-  { markdown = '', assistant = createLocalMarkdownAssistant(), onChange }: StudyMarkdownEditorOptions = {},
+  { markdown = '', assistant = createLocalMarkdownAssistant(), onChange, observeActivity }: StudyMarkdownEditorOptions = {},
 ): Promise<StudyMarkdownEditor> {
   root.innerHTML = layout
   const part = <T extends HTMLElement>(name: string) => root.querySelector<T>(`[data-part="${name}"]`)!
@@ -234,6 +236,7 @@ export async function mountStudyMarkdownEditor(
   }).use(inlineAssistant({
     assistant: () => assistant,
     completionEnabled: () => completion.checked && !sourceMode,
+    observeActivity,
     onDiagramCue: (text) => { void generateDiagram(text, true) },
     onCompletionError: () => notify('补全暂时失败，可以继续编辑。', true),
   }))
@@ -477,9 +480,11 @@ export async function mountStudyMarkdownEditor(
     const doc = sourceMode ? undefined : view.state.doc
     setDiagramForm(false)
     const controller = startOperation('正在整理格式…')
+    const activity = observeActivity?.({ action: 'format', source: assistant.source ?? 'host' })
     try {
       const range = formatRange()
       if (range === null) {
+        activity?.finish('empty', '选区没有可整理内容')
         notify('选区里没有可整理的内容。')
         return
       }
@@ -489,9 +494,13 @@ export async function mountStudyMarkdownEditor(
           ? crepe.editor.action((ctx) => ctx.get(serializerCtx)(doc.copy(doc.content.cut(range.from, range.to))))
           : before.slice(range.from, range.to)
       }
-      let after = await assistant.format(original, controller.signal)
-      if (controller.signal.aborted) return
+      let after = await assistant.format(original, controller.signal, activity?.receive)
+      if (controller.signal.aborted) {
+        activity?.finish('cancelled')
+        return
+      }
       if (after.trimEnd() === original.trimEnd()) {
+        activity?.finish('empty', '格式无需更改')
         notify('当前 Markdown 格式已整理。')
         return
       }
@@ -502,7 +511,9 @@ export async function mountStudyMarkdownEditor(
       formatScope.textContent = range ? '选中块' : '整篇笔记'
       formatReview.hidden = false
       notify('')
+      activity?.finish('success', '整理预览待确认')
     } catch {
+      activity?.finish(controller.signal.aborted ? 'cancelled' : 'error')
       if (!controller.signal.aborted) notify('整理失败，可以重试。', true)
     } finally {
       finishOperation(controller)
@@ -554,24 +565,37 @@ export async function mountStudyMarkdownEditor(
     const before = getMarkdown()
     const selection = view.state.selection
     const controller = startOperation('正在生成流程图…')
+    const activity = observeActivity?.({ action: 'diagram', source: assistant.source ?? 'host' })
     try {
-      const result = await assistant.diagram(text.trim(), controller.signal)
-      if (controller.signal.aborted) return
+      const result = await assistant.diagram(text.trim(), controller.signal, activity?.receive)
+      if (controller.signal.aborted) {
+        activity?.finish('cancelled')
+        return
+      }
       if (!result) {
+        activity?.finish('empty', '未生成流程图')
         setDiagramForm(true)
         description.value = text
         notify('请补充步骤顺序，或用「如果…否则…」写清分支。')
         return
       }
       const code = await validateFlowchart(result)
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted) {
+        activity?.finish('cancelled')
+        return
+      }
       if (initialMode !== sourceMode || before !== getMarkdown() || (!sourceMode && !view.state.selection.eq(selection))) {
         generated = code
         setDiagramForm(false)
         diagramReady.hidden = false
         notify(sourceMode ? '流程图已生成。可以插入到笔记末尾。' : '流程图已生成。可以插入到当前编辑位置。')
-      } else insertDiagram(code, !automatic || view.hasFocus())
+        activity?.finish('success', '流程图待插入')
+      } else {
+        insertDiagram(code, !automatic || view.hasFocus())
+        activity?.finish('success', '已插入流程图')
+      }
     } catch (error) {
+      activity?.finish(controller.signal.aborted ? 'cancelled' : 'error')
       if (!controller.signal.aborted) {
         setDiagramForm(true)
         if (automatic) description.value = text

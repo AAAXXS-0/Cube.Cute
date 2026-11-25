@@ -17,6 +17,7 @@
           <button type="button" id="new-file" disabled>新建 .md</button>
           <button type="button" id="open-file" disabled>导入 .md</button>
           <button type="button" id="model-settings">模型接入</button>
+          <a href="./dev.html" target="_blank" rel="noopener">开发诊断</a>
           <button type="button" id="download-file" class="demo-download" disabled>下载 .md</button>
         </div>
       </div>
@@ -36,6 +37,17 @@
           <label>连接名称<input id="model-name" placeholder="例如 我的本地模型" /></label>
           <label>服务地址<input id="model-url" type="url" required placeholder="https://example.com/v1" /></label>
           <label>模型 ID<input id="model-id" required placeholder="服务商提供的模型名称" /></label>
+          <label>补全专用模型<input id="completion-model" placeholder="留空沿用上方模型" /></label>
+          <label>补全思考模式
+            <select id="completion-reasoning">
+              <option value="auto">自动关闭支持的模型</option>
+              <option value="provider">沿用服务默认</option>
+              <option value="thinking-disabled">关闭（thinking.type）</option>
+              <option value="enable-thinking-false">关闭（enable_thinking）</option>
+              <option value="reasoning-effort-none">关闭（reasoning_effort）</option>
+              <option value="openrouter-off">关闭（reasoning.enabled）</option>
+            </select>
+          </label>
           <label>API Key<input id="model-key" type="password" autocomplete="off" placeholder="无需鉴权可留空" /></label>
           <label class="demo-remove-key" id="clear-model-key-label" hidden><input id="clear-model-key" type="checkbox" />清除已保存的 Key</label>
         </fieldset>

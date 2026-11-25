@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import type { ModelConnectionDraft, ModelConnections } from '../src/model-connection-types.ts'
+import { isCompletionReasoning, type CompletionReasoning, type ModelConnectionDraft, type ModelConnections } from '../src/model-connection-types.ts'
 
 export interface ModelSettings {
   url: string
   model: string
   key?: string
+  completionModel?: string
+  completionReasoning?: CompletionReasoning
 }
 
 interface SavedConnection extends ModelSettings {
@@ -40,6 +42,8 @@ function isSavedConnection(value: unknown): value is SavedConnection {
   const entry = value as Partial<SavedConnection>
   return typeof entry.id === 'string' && typeof entry.name === 'string' && typeof entry.url === 'string'
     && typeof entry.model === 'string' && (entry.key === undefined || typeof entry.key === 'string')
+    && (entry.completionModel === undefined || typeof entry.completionModel === 'string')
+    && (entry.completionReasoning === undefined || isCompletionReasoning(entry.completionReasoning))
 }
 
 export function createModelConnectionStore(file: string | undefined, environment?: ModelSettings) {
@@ -84,7 +88,9 @@ export function createModelConnectionStore(file: string | undefined, environment
     const connections = envConnection ? [envConnection, ...state.connections] : state.connections
     return {
       activeId: find(state, state.activeId)?.id ?? null,
-      connections: connections.map(({ id, name, url, model, key }) => ({ id, name, url, model, hasKey: Boolean(key), readOnly: id === environmentId })),
+      connections: connections.map(({ id, name, url, model, key, completionModel, completionReasoning }) => ({
+        id, name, url, model, completionModel, completionReasoning, hasKey: Boolean(key), readOnly: id === environmentId,
+      })),
     }
   }
 
@@ -99,6 +105,8 @@ export function createModelConnectionStore(file: string | undefined, environment
       url: completionUrl(draft.url),
       model,
       key: draft.key === undefined ? previous?.key : draft.key.trim() || undefined,
+      completionModel: draft.completionModel === undefined ? previous?.completionModel : draft.completionModel.trim() || undefined,
+      completionReasoning: draft.completionReasoning ?? previous?.completionReasoning,
     }
   }
 

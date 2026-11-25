@@ -1,0 +1,27 @@
+.dev-panel { border: 1px solid #e8e6ef; border-radius: 12px; padding: 18px; background: #fff; }
+.dev-panel p { margin: 0 0 12px; font-size: 13px; color: #61647c; }
+.dev-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+.dev-actions label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.dev-actions :is(select, button) {
+  border: 1px solid #dedbe9;
+  border-radius: 7px;
+  padding: 7px 10px;
+  background: white;
+  color: #393353;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.dev-actions button:not(:disabled) { cursor: pointer; }
+.dev-actions button:disabled { opacity: .5; }
+.dev-table-wrap { overflow: auto; }
+.dev-table { border-collapse: collapse; width: 100%; font-size: 13px; text-align: left; }
+.dev-table :is(th, td) { padding: 9px; border-bottom: 1px solid #ebe9f1; vertical-align: top; }
+.dev-table th { background: #f8f7fb; white-space: nowrap; font-size: 12px; }
+.dev-table td { min-width: 70px; }
+.dev-table td small { display: block; color: #61647c; margin-top: 3px; line-height: 1.4; }
+.dev-table td[data-state="error"] { color: #9c3d42; }
+.dev-table td[data-state="success"] { color: #276855; }
+.dev-table td[data-state="running"] { color: #4d458e; }
+#dev-empty { margin: 12px 0 0; }
