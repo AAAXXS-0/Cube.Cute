@@ -79,6 +79,27 @@ test('sends the server-side model a continuation request and rejects truncated r
   await assert.rejects(() => requestModel(settings, input, new AbortController().signal), /不完整/)
 })
 
+test('requests thinking off for Qwen3.8 Flash on Model Studio workspace endpoints', async (context) => {
+  const settings = {
+    url: 'https://ws-fixture.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions',
+    model: 'qwen3.8-flash',
+    completionReasoning: 'auto' as const,
+  }
+  context.mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL, config?: RequestInit) => {
+    const request = JSON.parse(String(config?.body))
+    assert.equal(request.model, 'qwen3.8-flash')
+    assert.equal(request.reasoning_effort, 'none')
+    return Response.json({
+      choices: [{ message: { content: ' 示例' }, finish_reason: 'stop' }],
+      usage: { completion_tokens_details: { reasoning_tokens: 12 } },
+    })
+  })
+  await requestModel(settings, { action: 'complete', prefix: '写一个', context: '' }, new AbortController().signal, (metrics) => {
+    assert.equal(metrics.reasoning, 'reasoning-effort-none')
+    assert.equal(metrics.reasoningTokens, 12)
+  })
+})
+
 test('reopens stored model connections and retains the API key when editing', (context) => {
   const directory = mkdtempSync(fileURLToPath(new URL('../node_modules/.study-model-connections-', import.meta.url)))
   const file = join(directory, 'connections.json')

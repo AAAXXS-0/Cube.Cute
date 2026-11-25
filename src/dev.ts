@@ -28,10 +28,15 @@ function duration(value?: number): string {
 
 function showReasoning(upstream?: UpstreamMetrics): [string, string?] {
   const mode = upstream?.reasoning
-  const label = mode === undefined ? '—' : mode === 'provider' ? reasoningLabels.provider : `请求关闭 · ${reasoningLabels[mode]}`
+  const requestedOff = mode !== undefined && mode !== 'provider'
+  const request = requestedOff ? `请求关闭 · ${reasoningLabels[mode]}` : mode === 'provider' ? reasoningLabels.provider : undefined
   const tokens = upstream?.reasoningTokens
-  if (tokens !== undefined) return [label, `上游报告 ${tokens} 个思考 token`]
-  return [label, upstream?.returnedReasoning ? '上游返回了思考内容' : undefined]
+  if (tokens !== undefined && tokens > 0) {
+    return [`上游${requestedOff ? '仍' : ''}报告 ${tokens} 个思考 token`, request]
+  }
+  if (upstream?.returnedReasoning) return [`上游${requestedOff ? '仍' : ''}返回思考内容`, request]
+  if (tokens === 0) return ['上游报告 0 个思考 token', request]
+  return [request ? '上游未报告思考量' : '—', request]
 }
 
 function addCell(row: HTMLTableRowElement, value: string, detail?: string) {

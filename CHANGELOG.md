@@ -1,5 +1,11 @@
 # 更新日志
 
+## 2026-11-26 · Qwen3.8-Flash 补全思考修复
+
+- 补全的自动思考设置识别阿里云百炼的业务空间专属域名。使用 `qwen3.8-flash` 时，请求带上 `reasoning_effort: "none"`。 [百炼请求参数](https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions/) · [百炼域名](https://help.aliyun.com/zh/model-studio/base-url)
+- 诊断页的「思考」列先显示上游实际报告的思考量，再显示发出的设置。上游无计数时会明确显示未报告。
+- 保持「模型接入」里的补全思考模式为「自动关闭支持的模型」，刷新编辑器并按 `Alt+Enter` 发起一次新补全。打开「开发诊断」，筛选「行内补全」查看最新一条。
+
 ## 2026-11-26 · 开发诊断与补全提速
 
 ### 更新

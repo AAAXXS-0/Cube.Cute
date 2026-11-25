@@ -11,12 +11,17 @@ export const reasoningParameters = {
 const openAiEffortOff = /^gpt-5\.[124](?:-\d{4}-\d{2}-\d{2})?$/i
 const deepSeekHybrid = /^deepseek-(?:chat|flash|v4-flash|v4-pro)$/i
 const qwenHybrid = /^qwen3\.[56]-(?:plus|flash)(?:-\d{4}-\d{2}-\d{2})?$/i
+const qwen38Flash = /^qwen3\.8-flash(?:-\d{4}-\d{2}-\d{2})?$/i
 
 export function pickCompletionReasoning(host: string, model: string, mode: CompletionReasoning = 'auto'): AppliedReasoning {
   if (mode !== 'auto') return mode
   if (host === 'api.deepseek.com' && deepSeekHybrid.test(model)) return 'thinking-disabled'
   if (host === 'api.openai.com' && openAiEffortOff.test(model)) return 'reasoning-effort-none'
-  if (/^dashscope(?:-intl|-us)?\.aliyuncs\.com$/.test(host) && qwenHybrid.test(model)) return 'enable-thinking-false'
+  const modelStudio = /^dashscope(?:-intl|-us)?\.aliyuncs\.com$/.test(host) || host.endsWith('.maas.aliyuncs.com')
+  if (modelStudio) {
+    if (qwen38Flash.test(model)) return 'reasoning-effort-none'
+    if (qwenHybrid.test(model)) return 'enable-thinking-false'
+  }
   if (host === 'openrouter.ai') {
     const [vendor, name] = model.toLowerCase().split('/')
     if ((vendor === 'openai' && openAiEffortOff.test(name ?? ''))
