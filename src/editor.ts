@@ -16,8 +16,8 @@ import {
   wrapInBulletListCommand, wrapInHeadingCommand,
 } from '@milkdown/kit/preset/commonmark'
 import { closeHistory } from '@milkdown/kit/prose/history'
-import type { Node as ProseNode } from '@milkdown/kit/prose/model'
-import { Selection, TextSelection } from '@milkdown/kit/prose/state'
+import { DOMSerializer, type Node as ProseNode } from '@milkdown/kit/prose/model'
+import { Selection, TextSelection, type EditorState } from '@milkdown/kit/prose/state'
 import { callCommand, replaceAll } from '@milkdown/kit/utils'
 import './editor.css'
 import { createLocalMarkdownAssistant, fencedCode, type MarkdownAssistant } from './assistant.ts'
@@ -26,6 +26,7 @@ import { showFormatDiff } from './format-review.ts'
 import { earlierText, inlineAssistant, suggestionKey } from './inline-assistant.ts'
 import { searchMathSymbols, type MathChoice } from './math-symbols.ts'
 import { mermaidCodePreview, validateFlowchart } from './mermaid.ts'
+import { precedingReview, precedingReviewKey, precedingSuggestions, sameFraction, type FractionSuggestion } from './preceding-review.ts'
 
 export interface StudyMarkdownEditorOptions {
   markdown?: string
@@ -108,9 +109,9 @@ const layout = `
         <p><kbd>Tab</kbd> 采纳 <kbd>Esc</kbd> 忽略</p>
       </div>
       <div class="study-actions">
-        <button type="button" class="study-action" data-part="format">
+        <button type="button" class="study-action" data-part="preceding" aria-label="前序文本检查" aria-expanded="false">
           <span class="study-action-icon" aria-hidden="true">≡</span>
-          <span><strong>整理格式</strong><small>整理标题、列表和代码块</small></span>
+          <span><strong>前序文本检查</strong><small data-part="preceding-hint"></small></span>
           <span class="study-action-arrow" aria-hidden="true">›</span>
         </button>
         <button type="button" class="study-action" data-part="diagram" aria-expanded="false">
@@ -119,6 +120,14 @@ const layout = `
           <span class="study-action-arrow" aria-hidden="true">›</span>
         </button>
       </div>
+      <section class="study-action-form study-preceding-review" data-part="preceding-review" aria-label="前序文本检查" hidden>
+        <p class="study-preceding-empty" data-part="preceding-empty"></p>
+        <ul class="study-preceding-list" data-part="preceding-list"></ul>
+        <div class="study-form-buttons study-preceding-buttons">
+          <button type="button" class="study-plain-button" data-part="format">整理标题、列表和代码块</button>
+          <button type="button" class="study-plain-button" data-part="close-preceding" title="Esc 返回编辑">返回</button>
+        </div>
+      </section>
       <form class="study-action-form" data-part="diagram-form" hidden>
         <label>流程描述<textarea data-part="description" rows="5" placeholder="例如：先读取题目，再尝试独立解答，最后检查结果。"></textarea></label>
         <div class="study-form-buttons">
@@ -164,6 +173,11 @@ export async function mountStudyMarkdownEditor(
   const completion = part<HTMLInputElement>('completion')
   const toolbar = part('rich-toolbar')
   const heading = part<HTMLSelectElement>('heading-select')
+  const precedingButton = part<HTMLButtonElement>('preceding')
+  const precedingHint = part('preceding-hint')
+  const precedingPanel = part('preceding-review')
+  const precedingEmpty = part('preceding-empty')
+  const precedingList = part('preceding-list')
   const formatButton = part<HTMLButtonElement>('format')
   const diagramButton = part<HTMLButtonElement>('diagram')
   const diagramForm = part<HTMLFormElement>('diagram-form')
@@ -183,6 +197,7 @@ export async function mountStudyMarkdownEditor(
   let proposal: FormatProposal | undefined
   let generated: string | undefined
   let symbolChoices: MathChoice[] = []
+  let displayedFractions: FractionSuggestion[] = []
 
   function showAssistant() {
     part('provider').textContent = assistant.label
@@ -233,9 +248,12 @@ export async function mountStudyMarkdownEditor(
       attributes: { role: 'textbox', 'aria-multiline': 'true', 'aria-label': '可视笔记', spellcheck: 'false' },
     }))
     ctx.update(remarkStringifyOptionsCtx, (previous) => ({ ...previous, bullet: '-' as const, fence: '`' as const }))
-  }).use(inlineAssistant({
+  }).use(precedingReview(refreshPreceding)).use(inlineAssistant({
     assistant: () => assistant,
     completionEnabled: () => completion.checked && !sourceMode,
+    openPrecedingReview: () => openPreceding(true),
+    isReviewTarget: (target) => !precedingPanel.hidden && target instanceof Node
+      && (precedingPanel.contains(target) || precedingButton.contains(target)),
     observeActivity,
     onDiagramCue: (text) => { void generateDiagram(text, true) },
     onCompletionError: () => notify('补全暂时失败，可以继续编辑。', true),
@@ -264,6 +282,7 @@ export async function mountStudyMarkdownEditor(
 
   function setMarkdown(value: string, { resetHistory = false } = {}) {
     setSymbolPicker(false)
+    closePreceding()
     if (resetHistory) {
       crepe.editor.action(replaceAll(value, true))
       resetAssistantActions()
@@ -288,6 +307,8 @@ export async function mountStudyMarkdownEditor(
     }
     sourceMode = showSource
     setSymbolPicker(false)
+    closePreceding()
+    refreshPreceding(view.state)
     visual.hidden = showSource
     toolbar.hidden = showSource
     source.hidden = !showSource
@@ -399,6 +420,93 @@ export async function mountStudyMarkdownEditor(
     diagramButton.setAttribute('aria-expanded', String(open))
   }
 
+  function closePreceding(returnToEditor = false) {
+    if (precedingPanel.hidden) return
+    if (returnToEditor) focus()
+    precedingPanel.hidden = true
+    precedingButton.setAttribute('aria-expanded', 'false')
+    displayedFractions = []
+    precedingList.replaceChildren()
+  }
+
+  function openPreceding(onlyIfPending = false) {
+    if (onlyIfPending && (sourceMode || !precedingSuggestions(view.state).length)) return false
+    precedingPanel.hidden = false
+    precedingButton.setAttribute('aria-expanded', 'true')
+    refreshPreceding(view.state)
+    const first = precedingList.querySelector('button') ?? formatButton
+    first.focus()
+    return true
+  }
+
+  function fractionNode(state: EditorState, item: FractionSuggestion) {
+    const { parent, parentOffset } = state.doc.resolve(item.from)
+    return state.schema.nodes.math_inline.create({ value: item.latex }, null, parent.childAfter(parentOffset).node?.marks)
+  }
+
+  function resolveFraction(item: FractionSuggestion, index: number, accept: boolean) {
+    const { state } = view
+    if (!precedingSuggestions(state).some((current) => sameFraction(current, item))) {
+      refreshPreceding(state)
+      notify('原文已有改动，建议已刷新。')
+      return
+    }
+    if (accept) {
+      const tr = closeHistory(state.tr).replaceWith(item.from, item.to, fractionNode(state, item))
+      const ghost = suggestionKey.getState(state)
+      if (ghost && tr.selection.empty && tr.mapping.map(ghost.position) === tr.selection.from) {
+        tr.setMeta(suggestionKey, { ...ghost, position: tr.selection.from })
+      }
+      view.dispatch(tr)
+      view.dispatch(closeHistory(view.state.tr))
+    } else view.dispatch(state.tr.setMeta(precedingReviewKey, item))
+
+    const next = precedingList.querySelectorAll<HTMLButtonElement>('.study-primary-button')
+    if (next.length) next[Math.min(index, next.length - 1)].focus()
+    else closePreceding(true)
+  }
+
+  function refreshPreceding(state: EditorState) {
+    const items = sourceMode ? [] : precedingSuggestions(state)
+    precedingHint.textContent = items.length ? `上文有 ${items.length} 处建议 · Alt+Enter` : '查看公式建议与段落排版'
+    if (precedingPanel.hidden) return
+    precedingEmpty.hidden = items.length > 0
+    precedingEmpty.textContent = sourceMode ? '在可视编辑中查看公式建议。' : '光标前暂无公式建议。'
+    if (items.length === displayedFractions.length && items.every((item, index) => {
+      const previous = displayedFractions[index]
+      return sameFraction(item, previous) && item.context === previous.context
+    })) return
+
+    displayedFractions = items
+    const serializer = DOMSerializer.fromSchema(state.schema)
+    precedingList.replaceChildren(...items.map((item, index) => {
+      const row = document.createElement('li')
+      const line = document.createElement('div')
+      line.className = 'study-preceding-comparison'
+      const original = document.createElement('code')
+      original.textContent = item.text
+      const arrow = document.createElement('span')
+      arrow.textContent = '→'
+      arrow.setAttribute('aria-hidden', 'true')
+      line.append(original, arrow, serializer.serializeNode(fractionNode(state, item)))
+      const context = document.createElement('p')
+      context.textContent = item.context
+      const actions = document.createElement('div')
+      actions.className = 'study-form-buttons'
+      for (const [label, accept] of [['采纳', true], ['忽略', false]] as const) {
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.className = accept ? 'study-primary-button' : 'study-plain-button'
+        button.textContent = label
+        button.setAttribute('aria-label', `${label} ${item.text}`)
+        button.addEventListener('click', () => resolveFraction(item, index, accept))
+        actions.append(button)
+      }
+      row.append(line, context, actions)
+      return row
+    }))
+  }
+
   function dismissFormat() {
     proposal = undefined
     formatReview.hidden = true
@@ -437,6 +545,7 @@ export async function mountStudyMarkdownEditor(
     }
     dismissFormat()
     dismissDiagram()
+    closePreceding()
     setDiagramForm(false)
     notify('')
   }
@@ -610,6 +719,17 @@ export async function mountStudyMarkdownEditor(
   sourceTab.addEventListener('click', () => setMode(true), eventOptions)
   source.addEventListener('input', () => publish(source.value), eventOptions)
   completion.addEventListener('change', () => view.dispatch(view.state.tr.setMeta(suggestionKey, null)), eventOptions)
+  precedingButton.addEventListener('pointerdown', (event) => event.preventDefault(), eventOptions)
+  precedingButton.addEventListener('click', () => {
+    if (precedingPanel.hidden) openPreceding()
+    else closePreceding(true)
+  }, eventOptions)
+  part('close-preceding').addEventListener('click', () => closePreceding(true), eventOptions)
+  precedingPanel.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || event.isComposing) return
+    event.preventDefault()
+    closePreceding(true)
+  }, eventOptions)
   formatButton.addEventListener('click', () => { void proposeFormat() }, eventOptions)
   part('discard-format').addEventListener('click', dismissFormat, eventOptions)
   part('apply-format').addEventListener('click', () => {
@@ -645,6 +765,7 @@ export async function mountStudyMarkdownEditor(
     }
     dismissFormat()
     dismissDiagram()
+    closePreceding()
     description.value = diagramContext()
     setDiagramForm(true)
     description.focus()

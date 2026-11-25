@@ -14,6 +14,11 @@ async function openDraft(page: Page, markdown: string) {
   await source(page).fill(markdown)
 }
 
+async function openFormatting(page: Page) {
+  await page.getByRole('button', { name: '前序文本检查' }).click()
+  await page.getByRole('button', { name: '整理标题、列表和代码块' }).click()
+}
+
 test('edits inside the rendered document with Markdown input rules', async ({ page }) => {
   await page.goto('/')
   await expect(visual(page).getByRole('heading', { name: '二分查找学习笔记' })).toBeVisible()
@@ -49,11 +54,61 @@ test('accepts a ghost completion and lets the user dismiss the next one', async 
   await expect(source(page)).not.toHaveValue(/我在哪一步卡住了/)
 })
 
+test('reviews individual fractions independently of the continuation', async ({ page }) => {
+  await openDraft(page, '')
+  await visualTab(page).click()
+  await page.keyboard.insertText('1/x 的导数、2/x 的积分和 3/x 的极限。例如')
+  const hint = page.getByText('上文有 3 处建议', { exact: false })
+  const ghost = visual(page).locator('.study-completion-ghost')
+  const review = page.getByRole('region', { name: '前序文本检查' })
+  const formulas = visual(page).locator('[data-type="math_inline"]')
+  await expect(ghost).toContainText('可以用一个小例子')
+  await expect(hint).toBeVisible()
+  await page.keyboard.press('Tab')
+  await expect(formulas).toHaveCount(0)
+  await expect(hint).toBeVisible()
+  await page.keyboard.press('Control+z')
+  await expect(ghost).toBeVisible()
+
+  await page.keyboard.press('Alt+Enter')
+  await expect(review.locator('.katex-html .mfrac')).toHaveCount(3)
+  await expect(review.getByRole('button', { name: '采纳 1/x' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(review.getByRole('button', { name: '采纳 2/x' })).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(review.getByRole('button', { name: '忽略 2/x' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Tab')
+  await expect(review.getByRole('button', { name: '忽略 3/x' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(review).toBeHidden()
+  await expect(visual(page)).toBeFocused()
+  await expect(formulas).toHaveCount(1)
+  await expect(ghost).toBeVisible()
+  await page.keyboard.press('Tab')
+  await expect(visual(page)).toContainText('例如，可以用一个小例子')
+
+  await page.keyboard.press('Control+z')
+  await expect(visual(page)).not.toContainText('例如，可以用一个小例子')
+  await expect(formulas).toHaveCount(1)
+  await page.keyboard.press('Control+z')
+  await expect(formulas).toHaveCount(0)
+  await expect(page.getByText('上文有 1 处建议', { exact: false })).toBeVisible()
+  await page.keyboard.press('Alt+Enter')
+  await expect(review.getByRole('button', { name: '采纳 1/x' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(visual(page)).toBeFocused()
+  await page.keyboard.press('Alt+Enter')
+  await page.keyboard.press('Enter')
+  await sourceTab(page).click()
+  await expect(source(page)).toHaveValue(/\$\\frac\{1\}\{x\}\$ 的导数、2\/x 的积分和 3\/x 的极限/)
+})
+
 test('reviews and applies formatting from the visual editor', async ({ page }) => {
   const draft = '标题：实验\n\n1）读取输入\n2）查看结果\n\nprint("完成")\n'
   await openDraft(page, draft)
   await visualTab(page).click()
-  await page.getByRole('button', { name: /整理格式/ }).click()
+  await openFormatting(page)
   const preview = page.getByRole('region', { name: '整理预览' })
   await expect(preview).toContainText('```python')
   await expect(preview.locator('ins').first()).toBeVisible()
@@ -67,7 +122,6 @@ test('reviews and applies formatting from the visual editor', async ({ page }) =
 
 test('limits formatting to the selected Markdown blocks in either editing mode', async ({ page }) => {
   const draft = '标题：保留前面\n\n标题：只整理这里\n\n标题：保留后面\n'
-  const format = page.getByRole('button', { name: /整理格式/ })
   const apply = page.getByRole('button', { name: '应用整理' })
   const preview = page.getByRole('region', { name: '整理预览' })
   const scope = page.locator('[data-part="format-scope"]')
@@ -76,7 +130,7 @@ test('limits formatting to the selected Markdown blocks in either editing mode',
   await visual(page).getByText('标题：只整理这里').click()
   await page.keyboard.press('Home')
   await page.keyboard.press('Shift+ArrowDown')
-  await format.click()
+  await openFormatting(page)
   await expect(scope).toHaveText('选中块')
   await expect(preview).not.toContainText('保留')
   await apply.click()
@@ -90,7 +144,7 @@ test('limits formatting to the selected Markdown blocks in either editing mode',
     const start = textarea.value.indexOf('只整理')
     textarea.setSelectionRange(start, start + 3)
   })
-  await format.click()
+  await openFormatting(page)
   await expect(scope).toHaveText('选中块')
   await expect(preview).not.toContainText('保留')
   await apply.click()
@@ -175,7 +229,7 @@ test('keeps new edits when formatting was generated for earlier content', async 
   })
   await openDraft(page, '原来的内容')
   const pending = page.waitForRequest((request) => request.method() === 'POST')
-  await page.getByRole('button', { name: /整理格式/ }).click()
+  await openFormatting(page)
   await pending
   await source(page).fill('新的笔记内容')
   respond()

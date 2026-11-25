@@ -1,4 +1,5 @@
 import { parserCtx } from '@milkdown/kit/core'
+import { closeHistory } from '@milkdown/kit/prose/history'
 import { DOMSerializer, Fragment, type Node } from '@milkdown/kit/prose/model'
 import { Plugin, PluginKey, TextSelection } from '@milkdown/kit/prose/state'
 import { Decoration, DecorationSet, type EditorView } from '@milkdown/kit/prose/view'
@@ -49,6 +50,8 @@ export function earlierText(doc: Node, before: number): string {
 interface InlineAssistantOptions {
   assistant: () => MarkdownAssistant
   completionEnabled: () => boolean
+  openPrecedingReview: () => boolean
+  isReviewTarget: (target: EventTarget | null) => boolean
   observeActivity?: ObserveActivity
   onDiagramCue: (description: string) => void
   onCompletionError: () => void
@@ -96,7 +99,8 @@ export function inlineAssistant(options: InlineAssistantOptions) {
       const prefix = cursor.parent.textBetween(0, cursor.parentOffset, '\n', leafText)
       if (prefix.trim().length < 2 || diagramCue(prefix) !== null) return
       const suffix = cursor.parent.textBetween(cursor.parentOffset, cursor.parent.content.size, '\n', leafText).slice(0, 500)
-      const isCurrent = () => !view.isDestroyed && !composing && !view.composing && view.hasFocus()
+      const isCurrent = () => !view.isDestroyed && !composing && !view.composing
+        && (view.hasFocus() || options.isReviewTarget(view.dom.ownerDocument.activeElement))
         && options.completionEnabled() && view.state.doc === doc && view.state.selection.eq(selection)
       const queuedAt = performance.now()
 
@@ -183,8 +187,8 @@ export function inlineAssistant(options: InlineAssistantOptions) {
             schedule(view)
             return false
           },
-          blur(view) {
-            clear(view)
+          blur(view, event) {
+            if (!options.isReviewTarget(event.relatedTarget)) clear(view)
             return false
           },
           keydown(view, event) {
@@ -193,19 +197,22 @@ export function inlineAssistant(options: InlineAssistantOptions) {
             if (suggestion && event.key === 'Tab' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
               event.preventDefault()
               const { position, text, formula } = suggestion
-              const transaction = view.state.tr
+              const transaction = closeHistory(view.state.tr)
               if (formula) {
                 transaction.replaceWith(position, position, formula.content)
                 transaction.setSelection(TextSelection.create(transaction.doc, position + formula.content.size))
               } else transaction.insertText(text, position)
               view.dispatch(transaction.scrollIntoView())
+              view.dispatch(closeHistory(view.state.tr))
               return true
             }
             if (event.key === 'Escape') clear(view)
             if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.metaKey) return false
-            if (event.altKey && options.completionEnabled()) {
+            if (event.altKey) {
+              const reviewOpened = options.openPrecedingReview()
+              if (!reviewOpened && !options.completionEnabled()) return false
               event.preventDefault()
-              schedule(view, true)
+              if (!reviewOpened) schedule(view, true)
               return true
             }
             const { doc, selection } = view.state
@@ -229,7 +236,8 @@ export function inlineAssistant(options: InlineAssistantOptions) {
             activeAssistant = assistant
             cancel()
           }
-          if (view.state.doc !== previous.doc) schedule(view)
+          if (view.state.doc !== previous.doc && !suggestionKey.getState(view.state)) schedule(view)
+          else if (view.state.doc !== previous.doc) cancel()
           else if (!view.state.selection.eq(previous.selection) || !options.completionEnabled()) cancel()
         },
         destroy: cancel,
