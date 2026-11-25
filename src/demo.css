@@ -1,0 +1,47 @@
+:root { font-family: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; color: #24243b; background: #f6f5fa; }
+body { min-width: 300px; margin: 0; }
+.demo-header { background: #fff; border-bottom: 1px solid #e8e6ef; }
+.demo-header-inner, .demo-main { max-width: 1240px; margin: 0 auto; padding-inline: clamp(16px, 4vw, 40px); }
+.demo-header-inner { display: flex; justify-content: space-between; align-items: center; min-height: 64px; gap: 12px; }
+.demo-brand, .demo-file-actions { display: flex; gap: 10px; align-items: center; }
+.demo-brand h1 { font-size: 17px; font-weight: 720; margin: 0; white-space: nowrap; }
+.demo-brand-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; color: #fff; background: #4d458e; font: 700 15px Consolas, monospace; letter-spacing: -.06em; }
+.demo-file-actions :is(button, select), #model-dialog :is(select, button) { border: 1px solid #dedbe9; border-radius: 7px; padding: 7px 11px; white-space: nowrap; background: #fff; color: #393353; font-family: inherit; font-size: 12px; font-weight: 600; line-height: 1.5; cursor: pointer; }
+.demo-file-actions select { max-width: 180px; text-overflow: ellipsis; }
+:is(.demo-file-actions, #model-dialog) button:hover { background: #f3f0fb; }
+:is(.demo-file-actions, #model-dialog) :is(button, select, input):focus-visible { outline: 2px solid #7669bd; outline-offset: 3px; }
+:is(.demo-file-actions, #model-dialog) button:disabled { opacity: .55; cursor: wait; }
+:is(.demo-file-actions, #model-dialog) .demo-download { border-color: #4d458e; color: white; background: #4d458e; }
+:is(.demo-file-actions, #model-dialog) .demo-download:hover { background: #413879; }
+.demo-save-status { color: #606179; font-size: 12px; margin-right: 3px; }
+.demo-save-status[data-saved="true"]::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: 2px; background: #3b8571; }
+.demo-main { padding-top: 28px; padding-bottom: 40px; }
+#demo-error { color: #9c3d42; font-size: 14px; }
+#model-dialog { width: min(470px, calc(100% - 32px)); box-sizing: border-box; padding: 22px; border: 1px solid #e8e6ef; border-radius: 15px; color: #24243b; font-size: 14px; line-height: 1.7; }
+#model-dialog [hidden] { display: none !important; }
+#model-dialog::backdrop { background: #27204460; }
+#model-dialog h2 { margin: 0; font-size: 18px; }
+.demo-model-chooser { display: flex; align-items: end; gap: 10px; margin: 14px 0; }
+.demo-model-chooser label { flex: 1; min-width: 0; }
+#model-dialog label { display: grid; gap: 4px; font-size: 12px; font-weight: 650; }
+#model-dialog #model-fields { min-width: 0; display: grid; gap: 10px; border: 0; margin: 0; padding: 0; }
+#model-dialog input:not([type="checkbox"]) { box-sizing: border-box; width: 100%; padding: 7px 10px; border: 1px solid #dedbe9; border-radius: 7px; color: #24243b; font-family: inherit; font-size: 13px; line-height: 1.5; }
+#model-dialog .demo-remove-key { display: flex; align-items: center; }
+#model-test-result { margin: 12px 0; padding: 7px 9px; border-radius: 7px; background: #f5f3fa; color: #332967; font-size: 12px; }
+#model-test-result[data-error="true"] { background: #fcf0f0; color: #8e343b; }
+.demo-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+
+@media (max-width: 850px) {
+  .demo-header-inner { flex-wrap: wrap; padding-block: 10px; }
+  .demo-file-actions { flex-wrap: wrap; }
+}
+
+@media (max-width: 540px) {
+  .demo-header-inner { min-height: 59px; }
+  .demo-brand, .demo-file-actions { gap: 6px; }
+  .demo-brand h1 { font-size: 15px; }
+  .demo-brand-icon { width: 28px; height: 28px; }
+  .demo-save-status { display: none; }
+  .demo-file-actions select { max-width: 150px; }
+  .demo-main { padding-top: 14px; }
+}

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f6f5fa" />
+    <title>学习笔记 · Markdown 编辑器</title>
+  </head>
+  <body>
+    <header class="demo-header">
+      <div class="demo-header-inner">
+        <div class="demo-brand"><span class="demo-brand-icon" aria-hidden="true">M↓</span><h1>学习笔记</h1></div>
+        <div class="demo-file-actions">
+          <span id="save-status" class="demo-save-status" role="status">正在载入…</span>
+          <select id="draft-select" aria-label="本地笔记" disabled></select>
+          <input id="file-input" type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden />
+          <button type="button" id="new-file" disabled>新建 .md</button>
+          <button type="button" id="open-file" disabled>导入 .md</button>
+          <button type="button" id="model-settings">模型接入</button>
+          <button type="button" id="download-file" class="demo-download" disabled>下载 .md</button>
+        </div>
+      </div>
+    </header>
+    <main class="demo-main">
+      <div id="editor" aria-busy="true"></div>
+      <p id="demo-error" role="alert" hidden></p>
+    </main>
+    <dialog id="model-dialog" aria-labelledby="model-title">
+      <h2 id="model-title">模型连接</h2>
+      <div class="demo-model-chooser">
+        <label>当前连接<select id="active-model" disabled></select></label>
+        <button type="button" id="add-model" disabled>新增连接</button>
+      </div>
+      <form id="model-form">
+        <fieldset id="model-fields" disabled>
+          <label>连接名称<input id="model-name" placeholder="例如 我的本地模型" /></label>
+          <label>服务地址<input id="model-url" type="url" required placeholder="https://example.com/v1" /></label>
+          <label>模型 ID<input id="model-id" required placeholder="服务商提供的模型名称" /></label>
+          <label>API Key<input id="model-key" type="password" autocomplete="off" placeholder="无需鉴权可留空" /></label>
+          <label class="demo-remove-key" id="clear-model-key-label" hidden><input id="clear-model-key" type="checkbox" />清除已保存的 Key</label>
+        </fieldset>
+        <p id="model-test-result" role="status" hidden></p>
+        <div class="demo-dialog-actions">
+          <button type="button" id="close-model">关闭</button>
+          <button type="button" id="test-model" disabled>测试连接</button>
+          <button type="submit" id="save-model" class="demo-download" disabled>保存并启用</button>
+        </div>
+      </form>
+    </dialog>
+    <script type="module" src="/src/demo.ts"></script>
+  </body>
+</html>

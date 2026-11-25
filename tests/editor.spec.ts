@@ -1,0 +1,325 @@
+import { readFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { expect, test, type Page } from '@playwright/test'
+
+const visualTab = (page: Page) => page.getByRole('button', { name: '可视编辑', exact: true })
+const sourceTab = (page: Page) => page.getByRole('button', { name: 'Markdown', exact: true })
+const visual = (page: Page) => page.getByRole('textbox', { name: '可视笔记' })
+const source = (page: Page) => page.getByRole('textbox', { name: 'Markdown 源码' })
+
+async function openDraft(page: Page, markdown: string) {
+  await page.goto('/')
+  await sourceTab(page).click()
+  await source(page).fill(markdown)
+}
+
+test('edits inside the rendered document with Markdown input rules', async ({ page }) => {
+  await page.goto('/')
+  await expect(visual(page).getByRole('heading', { name: '二分查找学习笔记' })).toBeVisible()
+  await expect(page.locator('.study-mermaid-preview svg')).toBeVisible()
+
+  await sourceTab(page).click()
+  await source(page).fill('')
+  await visualTab(page).click()
+  await page.keyboard.type('# ')
+  await page.keyboard.insertText('实验笔记')
+  await expect(visual(page).getByRole('heading', { name: '实验笔记', level: 1 })).toBeVisible()
+  await sourceTab(page).click()
+  await expect(source(page)).toHaveValue(/^# 实验笔记/)
+})
+
+test('accepts a ghost completion and lets the user dismiss the next one', async ({ page }) => {
+  await openDraft(page, '读取题目。\n\n列出已知条件。\n')
+  await visualTab(page).click()
+  await visual(page).press('Control+End')
+  await page.keyboard.press('Enter')
+  await page.keyboard.insertText('例如')
+  await expect(page.locator('.study-completion-ghost')).toContainText('可以先读取题目')
+  await page.keyboard.press('Tab')
+  await expect(page.locator('.study-completion-ghost')).toHaveCount(0)
+  await expect(visual(page)).toContainText('例如，可以先读取题目，再列出已知条件。')
+
+  await page.keyboard.press('Enter')
+  await page.keyboard.insertText('复盘：')
+  await expect(page.locator('.study-completion-ghost')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.study-completion-ghost')).toHaveCount(0)
+  await sourceTab(page).click()
+  await expect(source(page)).not.toHaveValue(/我在哪一步卡住了/)
+})
+
+test('reviews and applies formatting from the visual editor', async ({ page }) => {
+  const draft = '标题：实验\n\n1）读取输入\n2）查看结果\n\nprint("完成")\n'
+  await openDraft(page, draft)
+  await visualTab(page).click()
+  await page.getByRole('button', { name: /整理格式/ }).click()
+  const preview = page.getByRole('region', { name: '整理预览' })
+  await expect(preview).toContainText('```python')
+  await expect(preview.locator('ins').first()).toBeVisible()
+  await expect(preview.locator('del').first()).toBeVisible()
+  await expect(visual(page)).toContainText('标题：实验')
+  await page.getByRole('button', { name: '应用整理' }).click()
+  await expect(visual(page).getByRole('heading', { name: '实验' })).toBeVisible()
+  await sourceTab(page).click()
+  await expect(source(page)).toHaveValue(/## 实验[\s\S]*1\. 读取输入[\s\S]*```python/)
+})
+
+test('limits formatting to the selected Markdown blocks in either editing mode', async ({ page }) => {
+  const draft = '标题：保留前面\n\n标题：只整理这里\n\n标题：保留后面\n'
+  const format = page.getByRole('button', { name: /整理格式/ })
+  const apply = page.getByRole('button', { name: '应用整理' })
+  const preview = page.getByRole('region', { name: '整理预览' })
+  const scope = page.locator('[data-part="format-scope"]')
+  await openDraft(page, draft)
+  await visualTab(page).click()
+  await visual(page).getByText('标题：只整理这里').click()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Shift+ArrowDown')
+  await format.click()
+  await expect(scope).toHaveText('选中块')
+  await expect(preview).not.toContainText('保留')
+  await apply.click()
+  await expect(visual(page).getByRole('heading', { name: '只整理这里' })).toBeVisible()
+  await sourceTab(page).click()
+  const expected = draft.replace('标题：只整理这里', '## 只整理这里')
+  await expect(source(page)).toHaveValue(expected)
+
+  await source(page).fill(draft)
+  await source(page).evaluate((textarea: HTMLTextAreaElement) => {
+    const start = textarea.value.indexOf('只整理')
+    textarea.setSelectionRange(start, start + 3)
+  })
+  await format.click()
+  await expect(scope).toHaveText('选中块')
+  await expect(preview).not.toContainText('保留')
+  await apply.click()
+  await expect(source(page)).toHaveValue(expected)
+})
+
+test('turns a cue into an inline Mermaid block and supports undo', async ({ page }) => {
+  await openDraft(page, '## 例题\n\n先读取题目，再比较结果，最后提交。\n')
+  await visualTab(page).click()
+  await visual(page).press('Control+End')
+  await page.keyboard.press('Enter')
+  await page.keyboard.insertText('以下是流程图例：')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.study-mermaid-preview svg')).toBeVisible()
+  await expect(page.locator('[data-part="status"]')).toContainText('已插入')
+  await sourceTab(page).click()
+  await expect(source(page)).toHaveValue(/以下是流程图例：[\s\S]*```mermaid\nflowchart TD[\s\S]*```/)
+  await visualTab(page).click()
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await expect(page.locator('.study-mermaid-preview svg')).toHaveCount(0)
+  await expect(visual(page)).toContainText('以下是流程图例：')
+})
+
+test('generates a branch diagram, restores the draft and exports Markdown', async ({ page }) => {
+  await openDraft(page, '# 流程练习\n')
+  await visualTab(page).click()
+  await page.getByRole('button', { name: /生成流程图/ }).click()
+  await page.getByRole('textbox', { name: '流程描述' }).fill('如果检查通过，就提交；否则，返回修改。')
+  await page.getByRole('button', { name: '生成并插入' }).click()
+  await expect(page.locator('.study-mermaid-preview svg')).toBeVisible()
+  await page.reload()
+  await expect(page.locator('.study-mermaid-preview svg')).toBeVisible()
+  const downloadPromise = page.waitForEvent('download')
+  await page.getByRole('button', { name: '下载 .md' }).click()
+  const download = await downloadPromise
+  assertExport(await readFile((await download.path())!, 'utf8'))
+})
+
+function assertExport(markdown: string) {
+  expect(markdown).toContain('# 流程练习')
+  expect(markdown).toMatch(/```mermaid\nflowchart TD/)
+  expect(markdown).toContain('-->|否|')
+}
+
+test('redraws edited Mermaid source and recovers from invalid syntax', async ({ page }) => {
+  await openDraft(page, [
+    '```mermaid\nflowchart TD\nA["原图"] --> B["第一图"]\n```',
+    '```mermaid\nflowchart LR\nA["独立图"] --> B["第二图"]\n```',
+  ].join('\n\n'))
+  await visualTab(page).click()
+  const diagrams = page.locator('.study-mermaid-preview')
+  const diagram = diagrams.first()
+  await expect(diagram.locator('svg')).toContainText('原图')
+  await expect(diagrams.nth(1).locator('svg')).toContainText('独立图')
+  await page.getByRole('button', { name: '查看代码', exact: true }).first().click()
+  const code = page.locator('.milkdown-code-block .cm-content').first()
+  await code.press('Control+A')
+  await page.keyboard.insertText('flowchart TD\nA["不完整')
+  await expect(diagram).toContainText('流程图暂时无法渲染')
+  await expect(diagram.locator('.study-mermaid-fallback svg')).toContainText('原图')
+  await expect(diagrams.nth(1).locator('.study-mermaid-fallback')).toHaveCount(0)
+  await expect(diagrams.nth(1).locator('svg')).toContainText('独立图')
+  await code.press('Control+A')
+  await page.keyboard.insertText('flowchart LR\nA["修改以后"] --> B["完成"]')
+  await expect(diagram.locator('svg')).toContainText('修改以后')
+  await expect(diagram.locator('.study-mermaid-fallback')).toHaveCount(0)
+  await page.getByRole('button', { name: '隐藏代码', exact: true }).click()
+  await expect(code).toBeHidden()
+  await sourceTab(page).click()
+  await expect(source(page)).toHaveValue(/```mermaid\nflowchart LR\nA\["修改以后"\]/)
+})
+
+test('keeps new edits when formatting was generated for earlier content', async ({ page }) => {
+  let respond!: () => void
+  const waitForEdit = new Promise<void>((resolve) => { respond = resolve })
+  await page.route('**/api/study-markdown-connections', (route) => route.fulfill({
+    json: { activeId: 'fake', connections: [{ id: 'fake', name: '测试', url: 'https://example.com/v1', model: 'fake', hasKey: false }] },
+  }))
+  await page.route('**/api/study-markdown-assistant?*', async (route) => {
+    await waitForEdit
+    return route.fulfill({ json: { result: '## 原来的内容\n' } })
+  })
+  await openDraft(page, '原来的内容')
+  const pending = page.waitForRequest((request) => request.method() === 'POST')
+  await page.getByRole('button', { name: /整理格式/ }).click()
+  await pending
+  await source(page).fill('新的笔记内容')
+  respond()
+  await page.getByRole('button', { name: '应用整理' }).click()
+  await expect(source(page)).toHaveValue('新的笔记内容')
+  await expect(page.locator('[data-part="status"]')).toContainText('笔记已有新编辑')
+})
+
+test('creates a new Markdown draft and keeps the previous note available', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('study-markdown-editor:draft:v1', '# 已有笔记\n\n保留这份草稿。\n')
+  })
+  await page.goto('/')
+  await expect(visual(page)).toContainText('保留这份草稿')
+  await page.getByRole('button', { name: '新建 .md' }).click()
+  await expect(visual(page)).not.toContainText('保留这份草稿')
+  await sourceTab(page).click()
+  await source(page).fill('# 新实验\n\n记录原始数据。\n')
+  const drafts = page.getByRole('combobox', { name: '本地笔记' })
+  await drafts.selectOption({ label: '已有笔记' })
+  await expect(source(page)).toHaveValue(/保留这份草稿/)
+
+  await page.reload()
+  await expect(visual(page)).toContainText('保留这份草稿')
+  await drafts.selectOption({ label: '新实验' })
+  await expect(visual(page)).toContainText('记录原始数据')
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await expect(visual(page)).toContainText('记录原始数据')
+  const downloadPromise = page.waitForEvent('download')
+  await page.getByRole('button', { name: '下载 .md' }).click()
+  expect((await downloadPromise).suggestedFilename()).toBe('新实验.md')
+})
+
+test('renders local fraction and integral suggestions and exports their LaTeX', async ({ page }) => {
+  await openDraft(page, '')
+  await visualTab(page).click()
+  const ghost = page.locator('.study-completion-ghost')
+  const formula = visual(page).locator('[data-type="math_inline"]:not(.study-completion-ghost *)')
+  await page.keyboard.insertText('分数：')
+  await expect(ghost.locator('.katex-html .mfrac')).toBeVisible()
+  await page.keyboard.press('Tab')
+  await expect(formula).toHaveCount(1)
+  await page.keyboard.press('Enter')
+  await page.keyboard.insertText('积分：')
+  await expect(ghost.locator('.katex-html .mop.op-symbol')).toBeVisible()
+  await page.keyboard.press('Tab')
+  await expect(formula).toHaveCount(2)
+  await sourceTab(page).click()
+  const markdown = await source(page).inputValue()
+  expect(markdown).toContain('分数：$\\frac{a}{b}$')
+  expect(markdown).toContain('积分：$\\int_a^b f(x)\\,\\mathrm{d}x$')
+  await source(page).fill(`${markdown}\n\n$$\n\\sum_{k=1}^n a_k\n$$\n`)
+  await visualTab(page).click()
+  await expect(visual(page).locator('.milkdown-code-block .preview .katex')).toBeVisible()
+})
+
+test('finds math symbols by Chinese aliases and inserts the formula as Markdown', async ({ page }) => {
+  await openDraft(page, '结果为')
+  await visualTab(page).click()
+  await visual(page).press('Control+End')
+  const symbols = page.getByRole('button', { name: '数学符号', exact: true })
+  const query = page.getByRole('searchbox', { name: '搜索数学符号' })
+  await symbols.click()
+  await query.fill('分式')
+  await page.getByRole('button', { name: '分数', exact: true }).click()
+  await expect(visual(page).locator('[data-type="math_inline"] .mfrac')).toBeVisible()
+  await page.keyboard.insertText('，上界')
+  await symbols.click()
+  await query.fill('无穷')
+  await page.getByRole('button', { name: '无穷大', exact: true }).click()
+  await sourceTab(page).click()
+  await expect(source(page)).toHaveValue(/结果为\$\\frac\{a\}\{b\}\$，上界∞/)
+  await source(page).press('Control+End')
+  await symbols.click()
+  await query.fill('矩阵')
+  await query.press('Enter')
+  await expect(query).toBeHidden()
+  await expect(source(page)).toHaveValue(/\$\\begin\{pmatrix\}/)
+})
+
+test('adds, tests and enables a model from the UI and accepts its LaTeX', async ({ page }) => {
+  const token = 'fixture-key'
+  const calls: string[] = []
+  const model = createServer(async (request, response) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of request) chunks.push(chunk)
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    if (request.url !== '/v1/chat/completions' || request.headers.authorization !== `Bearer ${token}` || body.model !== 'fixture-model') {
+      response.writeHead(401).end()
+      return
+    }
+    calls.push(body.messages[1].content)
+    const separator = body.messages[1].content.includes('then simplify.') ? ' ' : ''
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+      choices: [{ message: { content: ' $\\frac{1}{1+x^2}$' + separator }, finish_reason: 'stop' }],
+    }))
+  })
+  await new Promise<void>((resolve) => model.listen(0, '127.0.0.1', resolve))
+  try {
+    const { port } = model.address() as AddressInfo
+    await openDraft(page, '当前笔记')
+    await page.getByRole('button', { name: '模型接入' }).click()
+    const settings = page.getByRole('dialog', { name: '模型连接' })
+    await settings.getByRole('button', { name: '新增连接' }).click()
+    await settings.getByLabel('连接名称').fill('本机测试模型')
+    await settings.getByLabel('服务地址').fill(`http://127.0.0.1:${port}/v1`)
+    await settings.getByLabel('模型 ID').fill('fixture-model')
+    await settings.getByLabel('API Key', { exact: true }).fill('wrong-key')
+    await settings.getByRole('button', { name: '测试连接' }).click()
+    await expect(settings.getByRole('status')).toContainText('HTTP 401')
+    await settings.getByLabel('API Key', { exact: true }).fill(token)
+    await settings.getByRole('button', { name: '测试连接' }).click()
+    await expect(settings.getByRole('status')).toHaveText('模型连接成功。')
+    await settings.getByRole('button', { name: '保存并启用' }).click()
+    await expect(settings.getByRole('status')).toHaveText('连接已保存并启用。')
+    await expect(settings.getByLabel('API Key', { exact: true })).toHaveValue('')
+    await settings.getByRole('button', { name: '关闭' }).click()
+    await expect(source(page)).toHaveValue('当前笔记')
+    await expect(page.locator('[data-part="provider"]')).toContainText('本机测试模型')
+
+    await visualTab(page).click()
+    await visual(page).press('Control+End')
+    await page.keyboard.press('Enter')
+    await page.keyboard.insertText('then simplify.')
+    await page.keyboard.press('Home')
+    await page.keyboard.insertText('Write the function')
+    await page.keyboard.press('Alt+Enter')
+    await expect(page.locator('.study-completion-ghost .katex-html .mfrac')).toBeVisible()
+    await page.keyboard.press('Tab')
+    await sourceTab(page).click()
+    await expect(source(page)).toHaveValue(/Write the function \$\\frac\{1\}\{1\+x\^2\}\$ then simplify\./)
+    expect(calls.some((content) => {
+      const { prefix, suffix } = JSON.parse(content)
+      return prefix === 'Write the function' && suffix === 'then simplify.'
+    })).toBe(true)
+
+    await page.reload()
+    await expect(page.locator('[data-part="provider"]')).toContainText('本机测试模型')
+    await page.getByRole('button', { name: '模型接入' }).click()
+    await settings.getByLabel('当前连接').selectOption({ label: '本地规则' })
+    await expect(settings.getByRole('status')).toHaveText('已切换到本地规则。')
+    const listed = await page.request.get('/api/study-markdown-connections')
+    expect(await listed.text()).not.toContain(token)
+  } finally {
+    await new Promise<void>((resolve) => model.close(() => resolve()))
+  }
+})

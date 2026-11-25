@@ -1,0 +1,216 @@
+import { parserCtx } from '@milkdown/kit/core'
+import { DOMSerializer, Fragment, type Node } from '@milkdown/kit/prose/model'
+import { Plugin, PluginKey, TextSelection } from '@milkdown/kit/prose/state'
+import { Decoration, DecorationSet, type EditorView } from '@milkdown/kit/prose/view'
+import { $prose } from '@milkdown/kit/utils'
+import type { MarkdownAssistant } from './assistant.ts'
+
+interface Suggestion {
+  position: number
+  text: string
+  formula?: { content: Fragment; preview: DocumentFragment }
+}
+
+export const suggestionKey = new PluginKey<Suggestion | null>('study-markdown-completion')
+
+function leafText(node: Node): string {
+  return node.type.name === 'math_inline' ? `$${node.attrs.value}$` : '\n'
+}
+
+function diagramCue(text: string): string | null {
+  const cue = /^(?:(.*[。！；\n])\s*)?(?:(?:以下|下面)(?:是|为)\s*(?:Mermaid\s*)?流程图(?:例|示例)?|(?:请)?生成流程图|流程图)\s*[：:]$/isu
+  const match = text.trim().match(cue)
+  return match ? (match[1] ?? '').trim() : null
+}
+
+// Context adapted from Baram v0.8.0's ghost-text-prompt.ts (Apache-2.0).
+// Modified to use the current Milkdown section and the existing diagram context.
+function sectionContext(doc: Node, before: number) {
+  const blocks: string[] = []
+  let heading: string | undefined
+  doc.forEach((node, offset) => {
+    if (offset + node.nodeSize > before || node.type.spec.code) return
+    const content = node.textBetween(0, node.content.size, '\n', leafText).trim()
+    if (node.type.name === 'heading') {
+      heading = content.slice(0, 300) || undefined
+      blocks.length = 0
+    } else if (content && diagramCue(content) === null) blocks.push(content)
+  })
+  const context = blocks.slice(-4).join('\n').slice(-4500)
+  return { heading, context }
+}
+
+export function earlierText(doc: Node, before: number): string {
+  return sectionContext(doc, before).context
+}
+
+interface InlineAssistantOptions {
+  assistant: () => MarkdownAssistant
+  completionEnabled: () => boolean
+  onDiagramCue: (description: string) => void
+  onCompletionError: () => void
+}
+
+export function inlineAssistant(options: InlineAssistantOptions) {
+  return $prose((ctx) => {
+    let timer: number | undefined
+    let request: AbortController | undefined
+    let composing = false
+    let activeAssistant = options.assistant()
+
+    function cancel() {
+      window.clearTimeout(timer)
+      request?.abort()
+    }
+
+    function clear(view: EditorView) {
+      cancel()
+      if (suggestionKey.getState(view.state)) view.dispatch(view.state.tr.setMeta(suggestionKey, null))
+    }
+
+    function formulaContent(text: string): Fragment | undefined {
+      if (!text.includes('$')) return
+      // Keep spaces at either end when parsing an insertion inside a paragraph.
+      const parsed = ctx.get(parserCtx)(`x${text}x`)
+      if (parsed?.childCount !== 1 || parsed.firstChild?.type.name !== 'paragraph') return
+      const content = parsed.firstChild.content.cut(1, parsed.firstChild.content.size - 1)
+      const allowed: Node[] = []
+      let hasFormula = false
+      for (let index = 0; index < content.childCount; index++) {
+        const node = content.child(index)
+        if (node.type.name === 'math_inline') hasFormula = true
+        else if (!node.isText) return
+        allowed.push(node.mark([]))
+      }
+      if (hasFormula) return Fragment.fromArray(allowed)
+    }
+
+    function schedule(view: EditorView, immediate = false) {
+      cancel()
+      const { doc, selection } = view.state
+      const cursor = selection instanceof TextSelection ? selection.$cursor : null
+      if (!options.completionEnabled() || !cursor || cursor.parent.type.name !== 'paragraph') return
+      const prefix = cursor.parent.textBetween(0, cursor.parentOffset, '\n', leafText)
+      if (prefix.trim().length < 2 || diagramCue(prefix) !== null) return
+      const suffix = cursor.parent.textBetween(cursor.parentOffset, cursor.parent.content.size, '\n', leafText).slice(0, 500)
+      const isCurrent = () => !view.isDestroyed && !composing && !view.composing && view.hasFocus()
+        && options.completionEnabled() && view.state.doc === doc && view.state.selection.eq(selection)
+
+      timer = window.setTimeout(async () => {
+        if (!isCurrent()) return
+        const controller = new AbortController()
+        request = controller
+        try {
+          const result = await activeAssistant.complete({
+            prefix: prefix.slice(-1800),
+            suffix: suffix || undefined,
+            ...sectionContext(doc, cursor.before(1)),
+          }, controller.signal)
+          const firstLine = result?.split(/\r?\n/, 1)[0] ?? ''
+          const line = suffix ? firstLine : firstLine.trimEnd()
+          if (!line.trim() || controller.signal.aborted || !isCurrent()) return
+          const content = line.length <= 600 ? formulaContent(line) : undefined
+          if (!content && line.includes('$\\')) return
+          const suggestion: Suggestion = { position: cursor.pos, text: Array.from(line).slice(0, 140).join('') }
+          if (content) {
+            const preview = document.createDocumentFragment()
+            DOMSerializer.fromSchema(view.state.schema).serializeFragment(content, {}, preview)
+            if (preview.querySelector('.katex-error')) return
+            suggestion.formula = { content, preview }
+            suggestion.text = line
+          }
+          view.dispatch(view.state.tr.setMeta(suggestionKey, suggestion))
+        } catch {
+          if (immediate && !controller.signal.aborted) options.onCompletionError()
+        }
+      }, immediate ? 0 : 650)
+    }
+
+    return new Plugin<Suggestion | null>({
+      key: suggestionKey,
+      state: {
+        init: () => null,
+        apply(tr, current, previous) {
+          const next = tr.getMeta(suggestionKey)
+          if (next !== undefined) return next
+          return tr.docChanged || !previous.selection.eq(tr.selection) ? null : current
+        },
+      },
+      props: {
+        decorations(state) {
+          const suggestion = suggestionKey.getState(state)
+          if (!suggestion) return null
+          return DecorationSet.create(state.doc, [Decoration.widget(suggestion.position, () => {
+            const hint = document.createElement('span')
+            hint.className = 'study-completion-ghost'
+            if (suggestion.formula) hint.append(suggestion.formula.preview.cloneNode(true))
+            else hint.textContent = suggestion.text
+            hint.title = 'Tab 采纳，Esc 忽略'
+            return hint
+          }, { side: 1, marks: [], ignoreSelection: true, key: suggestion.text })])
+        },
+        handleDOMEvents: {
+          compositionstart(view) {
+            composing = true
+            clear(view)
+            return false
+          },
+          compositionend(view) {
+            composing = false
+            schedule(view)
+            return false
+          },
+          blur(view) {
+            clear(view)
+            return false
+          },
+          keydown(view, event) {
+            if (event.isComposing || event.keyCode === 229 || view.composing || composing) return false
+            const suggestion = suggestionKey.getState(view.state)
+            if (suggestion && event.key === 'Tab' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+              event.preventDefault()
+              const { position, text, formula } = suggestion
+              const transaction = view.state.tr
+              if (formula) {
+                transaction.replaceWith(position, position, formula.content)
+                transaction.setSelection(TextSelection.create(transaction.doc, position + formula.content.size))
+              } else transaction.insertText(text, position)
+              view.dispatch(transaction.scrollIntoView())
+              return true
+            }
+            if (event.key === 'Escape') clear(view)
+            if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.metaKey) return false
+            if (event.altKey && options.completionEnabled()) {
+              event.preventDefault()
+              schedule(view, true)
+              return true
+            }
+            const { doc, selection } = view.state
+            const { $from } = selection
+            if (!selection.empty || $from.depth !== 1 || $from.parent.type.name !== 'paragraph' || $from.parentOffset !== $from.parent.content.size) return false
+            const cue = diagramCue($from.parent.textBetween(0, $from.parent.content.size, '\n', '\n'))
+            if (cue !== null) {
+              const context = cue || earlierText(doc, $from.before(1))
+              queueMicrotask(() => {
+                if (!view.isDestroyed) options.onDiagramCue(context)
+              })
+            }
+            return false
+          },
+        },
+      },
+      view: () => ({
+        update(view, previous) {
+          const assistant = options.assistant()
+          if (activeAssistant !== assistant) {
+            activeAssistant = assistant
+            cancel()
+          }
+          if (view.state.doc !== previous.doc) schedule(view)
+          else if (!view.state.selection.eq(previous.selection) || !options.completionEnabled()) cancel()
+        },
+        destroy: cancel,
+      }),
+    })
+  })
+}

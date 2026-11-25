@@ -1,0 +1,181 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Plugin, ViteDevServer } from 'vite'
+import { normalizeLooseMarkdown, type AssistantRequest } from '../src/assistant.ts'
+import type { ModelConnectionDraft, ModelConnectionRequest } from '../src/model-connection-types.ts'
+import { ConnectionInputError, createModelConnectionStore, type ModelSettings } from './model-connections.ts'
+
+class ModelResponseError extends Error {}
+
+const prompt = {
+  complete: '你是学习笔记的行内补全。参考 heading 和 context，把 prefix 当作光标前的草稿，把 suffix 当作已经存在的光标后文。使用相同语言，只返回适合插在两者之间的一小段，保留衔接所需的空格和标点。不要重复前文或后文，不要换行。遇到数学公式、积分、分数、求和等，返回用单美元符号包裹的完整 KaTeX 公式，例如 $\\frac{a}{b}$。无法判断时返回空字符串。',
+  format: '你是 Markdown 排版工具。保留原文的文字、事实、链接和既有代码，只整理标题、列表、引用、段落，并用正确语言的围栏包住裸代码。不扩充内容。直接返回完整 Markdown，不要在整篇内容外加代码围栏。',
+  diagram: '把给出的学习笔记流程转换为 Mermaid flowchart TD。按照原文建立步骤、条件和分支，避免加入原文未说明的步骤。节点 ID 用字母数字，标签放在双引号中，保留原语言。只返回 Mermaid 代码正文。如果缺少步骤，返回空字符串。',
+}
+
+export async function requestModel(settings: ModelSettings, input: AssistantRequest, signal: AbortSignal): Promise<string | null> {
+  const action = input.action
+  const content = action === 'complete' ? JSON.stringify({
+    context: input.context, heading: input.heading, prefix: input.prefix, suffix: input.suffix,
+  })
+    : action === 'format' ? normalizeLooseMarkdown(input.markdown) : input.description
+  const response = await fetch(settings.url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(settings.key ? { Authorization: `Bearer ${settings.key}` } : {}),
+    },
+    body: JSON.stringify({
+      model: settings.model,
+      messages: [{ role: 'system', content: prompt[action] }, { role: 'user', content }],
+      max_tokens: { complete: 240, format: 8000, diagram: 1500 }[action],
+      stream: false,
+    }),
+    signal,
+  })
+  if (!response.ok) throw new ModelResponseError(`模型服务返回 HTTP ${response.status}。`)
+  const body = await response.json()
+  const choice = body.choices?.[0]
+  if (choice?.finish_reason === 'length') throw new ModelResponseError('模型结果不完整。')
+  const result = choice?.message?.content
+  if (typeof result !== 'string') throw new ModelResponseError('模型响应缺少文本。')
+  return result.trim() ? result : null
+}
+
+function isRequest(value: unknown): value is AssistantRequest {
+  if (!value || typeof value !== 'object') return false
+  const data = value as Record<string, unknown>
+  const text = (field: string, max: number) => typeof data[field] === 'string' && data[field].length <= max
+  switch (data.action) {
+    case 'complete': return text('prefix', 1800) && text('context', 4500)
+      && (data.suffix === undefined || text('suffix', 500))
+      && (data.heading === undefined || text('heading', 300))
+    case 'format': return text('markdown', 40000)
+    case 'diagram': return text('description', 12000)
+    default: return false
+  }
+}
+
+async function readRequest(request: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    size += chunk.length
+    if (size > 260000) throw new Error('Request too large')
+    chunks.push(chunk)
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+}
+
+function reply(response: ServerResponse, status: number, data: object) {
+  if (response.destroyed) return
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+  response.end(JSON.stringify(data))
+}
+
+function requestSignal(response: ServerResponse) {
+  const controller = new AbortController()
+  response.once('close', () => controller.abort())
+  return AbortSignal.any([controller.signal, AbortSignal.timeout(30000)])
+}
+
+function isJson(request: IncomingMessage) {
+  return /^application\/json\b/i.test(request.headers['content-type'] ?? '')
+}
+
+function modelError(error: unknown) {
+  if (error instanceof ModelResponseError) return error.message
+  if (error instanceof Error && error.name === 'TimeoutError') return '模型连接超时。'
+  return '无法连接模型服务，请检查接口地址。'
+}
+
+function modelMiddleware(current: (id?: string) => ModelSettings | undefined) {
+  return async (request: IncomingMessage, response: ServerResponse) => {
+    if (!localRequest(request)) return reply(response, 403, { error: '请从此编辑器的本机页面使用模型。' })
+    const connection = new URL(request.url ?? '/', 'http://localhost').searchParams.get('connection')
+    let settings: ModelSettings | undefined
+    try { settings = current(connection ?? undefined) }
+    catch {
+      return reply(response, 500, { error: '无法读取模型连接配置。' })
+    }
+    if (request.method === 'GET') return reply(response, 200, { enabled: Boolean(settings) })
+    if (request.method !== 'POST') return reply(response, 405, { error: '只接受 POST 请求。' })
+    if (!settings) return reply(response, 503, { error: '尚未配置模型。' })
+    if (!isJson(request)) return reply(response, 415, { error: '需要 JSON 请求。' })
+
+    let input: unknown
+    try { input = await readRequest(request) }
+    catch { return reply(response, 400, { error: '请求不是有效的 JSON，或内容过长。' }) }
+    if (!isRequest(input)) return reply(response, 400, { error: '请求参数不完整，或内容过长。' })
+
+    try {
+      const result = await requestModel(settings, input, requestSignal(response))
+      return reply(response, 200, { result })
+    } catch (error) {
+      return reply(response, 502, { error: modelError(error) })
+    }
+  }
+}
+
+function isDraft(value: unknown): value is ModelConnectionDraft {
+  if (!value || typeof value !== 'object') return false
+  const draft = value as Partial<ModelConnectionDraft>
+  return typeof draft.name === 'string' && typeof draft.url === 'string' && typeof draft.model === 'string'
+    && (draft.id === undefined || typeof draft.id === 'string') && (draft.key === undefined || typeof draft.key === 'string')
+}
+
+function isConnectionRequest(value: unknown): value is ModelConnectionRequest {
+  if (!value || typeof value !== 'object') return false
+  const data = value as Record<string, unknown>
+  if (data.action === 'activate') return data.id === null || typeof data.id === 'string'
+  if (data.action === 'save') return isDraft(data.draft)
+  return data.action === 'test' && (typeof data.id === 'string' || isDraft(data.draft))
+}
+
+function localRequest(request: IncomingMessage) {
+  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress ?? '')) return false
+  const origin = request.headers.origin
+  try { return !origin || new URL(origin).host === request.headers.host }
+  catch { return false }
+}
+
+function connectionMiddleware(store: ReturnType<typeof createModelConnectionStore>) {
+  return async (request: IncomingMessage, response: ServerResponse) => {
+    if (!localRequest(request)) return reply(response, 403, { error: '请从此编辑器的本机页面操作模型连接。' })
+    try {
+      if (request.method === 'GET') return reply(response, 200, store.list())
+      if (request.method !== 'POST') return reply(response, 405, { error: '只接受 GET 或 POST 请求。' })
+      if (!isJson(request)) return reply(response, 415, { error: '需要 JSON 请求。' })
+      let input: unknown
+      try { input = await readRequest(request) }
+      catch { return reply(response, 400, { error: '请求不是有效的 JSON，或内容过长。' }) }
+      if (!isConnectionRequest(input)) return reply(response, 400, { error: '请填写有效的模型连接。' })
+      if (input.action === 'activate') return reply(response, 200, store.activate(input.id))
+      if (input.action === 'save') return reply(response, 200, store.save(input.draft))
+      const settings = store.forTest('id' in input ? input.id : input.draft)
+      try {
+        await requestModel(settings, { action: 'complete', prefix: '请回复连接成功', context: '' }, requestSignal(response))
+        return reply(response, 200, { ok: true })
+      } catch (error) {
+        return reply(response, 502, { error: modelError(error) })
+      }
+    } catch (error) {
+      if (error instanceof ConnectionInputError) return reply(response, 400, { error: error.message })
+      return reply(response, 500, { error: '无法读写模型连接配置。' })
+    }
+  }
+}
+
+export function markdownAssistantPlugin(env: Record<string, string>, connectionsFile?: string): Plugin {
+  const url = env.MARKDOWN_AI_CHAT_URL?.trim()
+  const model = env.MARKDOWN_AI_MODEL?.trim()
+  const store = createModelConnectionStore(connectionsFile, url && model ? { url, model, key: env.MARKDOWN_AI_API_KEY } : undefined)
+  function setup({ middlewares }: Pick<ViteDevServer, 'middlewares'>) {
+    middlewares.use('/api/study-markdown-connections', connectionMiddleware(store))
+    middlewares.use('/api/study-markdown-assistant', modelMiddleware(store.current))
+  }
+  return {
+    name: 'study-markdown-assistant',
+    configureServer: setup,
+    configurePreviewServer: setup,
+  }
+}

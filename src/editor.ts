@@ -1,0 +1,661 @@
+import { languages } from '@codemirror/language-data'
+import { CrepeBuilder } from '@milkdown/crepe/builder'
+import { blockEdit } from '@milkdown/crepe/feature/block-edit'
+import { codeMirror } from '@milkdown/crepe/feature/code-mirror'
+import { cursor } from '@milkdown/crepe/feature/cursor'
+import { latex } from '@milkdown/crepe/feature/latex'
+import { linkTooltip } from '@milkdown/crepe/feature/link-tooltip'
+import { listItem } from '@milkdown/crepe/feature/list-item'
+import { placeholder } from '@milkdown/crepe/feature/placeholder'
+import { table } from '@milkdown/crepe/feature/table'
+import { toolbar as selectionToolbar } from '@milkdown/crepe/feature/toolbar'
+import { editorViewCtx, editorViewOptionsCtx, parserCtx, remarkCtx, remarkStringifyOptionsCtx, serializerCtx } from '@milkdown/kit/core'
+import { redoCommand, undoCommand } from '@milkdown/kit/plugin/history'
+import {
+  createCodeBlockCommand, toggleEmphasisCommand, toggleStrongCommand,
+  wrapInBulletListCommand, wrapInHeadingCommand,
+} from '@milkdown/kit/preset/commonmark'
+import { closeHistory } from '@milkdown/kit/prose/history'
+import type { Node as ProseNode } from '@milkdown/kit/prose/model'
+import { Selection, TextSelection } from '@milkdown/kit/prose/state'
+import { callCommand, replaceAll } from '@milkdown/kit/utils'
+import './editor.css'
+import { createLocalMarkdownAssistant, fencedCode, type MarkdownAssistant } from './assistant.ts'
+import { showFormatDiff } from './format-review.ts'
+import { earlierText, inlineAssistant, suggestionKey } from './inline-assistant.ts'
+import { searchMathSymbols, type MathChoice } from './math-symbols.ts'
+import { mermaidCodePreview, validateFlowchart } from './mermaid.ts'
+
+export interface StudyMarkdownEditorOptions {
+  markdown?: string
+  assistant?: MarkdownAssistant
+  onChange?: (markdown: string) => void
+}
+
+export interface StudyMarkdownEditor {
+  getMarkdown(): string
+  setMarkdown(markdown: string, options?: { resetHistory?: boolean }): void
+  setAssistant(assistant: MarkdownAssistant): void
+  focus(): void
+  destroy(): Promise<void>
+}
+
+interface FormatRange {
+  from: number
+  to: number
+}
+
+interface FormatProposal {
+  before: string
+  after: string
+  range?: FormatRange
+  doc?: ProseNode
+  sourceMode: boolean
+}
+
+const layout = `
+  <div class="study-editor-workspace">
+    <section class="study-document" aria-label="笔记编辑器">
+      <header class="study-document-header">
+        <span class="study-document-label">当前笔记</span>
+        <div class="study-document-controls">
+          <button type="button" class="study-symbol-toggle" data-part="symbols" aria-expanded="false">数学符号</button>
+          <div class="study-view-switch" role="group" aria-label="编辑模式">
+            <button type="button" data-part="visual-tab" aria-pressed="true">可视编辑</button>
+            <button type="button" data-part="source-tab" aria-pressed="false">Markdown</button>
+          </div>
+        </div>
+      </header>
+      <form class="study-symbol-picker" data-part="symbol-picker" hidden>
+        <label>搜索数学符号<input type="search" data-part="symbol-query" placeholder="无穷、分数、矩阵…" autocomplete="off"></label>
+        <div class="study-symbol-results" data-part="symbol-results" aria-live="polite"></div>
+      </form>
+      <div data-part="rich-toolbar" class="study-format-toolbar" role="group" aria-label="文本格式">
+        <div class="study-format-group">
+          <button type="button" data-command="undo" aria-label="撤销" title="撤销">↶</button>
+          <button type="button" data-command="redo" aria-label="重做" title="重做">↷</button>
+        </div>
+        <div class="study-format-group">
+          <select data-part="heading-select" aria-label="段落样式">
+            <option value="0">正文</option>
+            <option value="1">一级标题</option>
+            <option value="2">二级标题</option>
+            <option value="3">三级标题</option>
+          </select>
+          <button type="button" data-command="bold" aria-label="加粗" title="加粗"><strong>B</strong></button>
+          <button type="button" data-command="italic" aria-label="斜体" title="斜体"><em>I</em></button>
+          <button type="button" data-command="list" aria-label="项目列表" title="项目列表">☷</button>
+          <button type="button" data-command="code" class="study-code-button" aria-label="代码块" title="代码块">&lt;/&gt;</button>
+        </div>
+      </div>
+      <div class="study-rich-editor" data-part="visual"></div>
+      <textarea class="study-source-editor" data-part="source" aria-label="Markdown 源码" placeholder="输入 Markdown…" spellcheck="false" hidden></textarea>
+    </section>
+    <aside class="study-assistant-panel" aria-label="写作助手">
+      <header class="study-assistant-header">
+        <span class="study-assistant-mark" aria-hidden="true">✦</span>
+        <div><h2>写作助手</h2><p data-part="provider"></p></div>
+      </header>
+      <div class="study-completion-control">
+        <label class="study-completion-toggle">
+          <strong>行内补全</strong>
+          <input type="checkbox" data-part="completion" role="switch" checked>
+          <span class="study-switch-track" aria-hidden="true"></span>
+        </label>
+        <p data-part="completion-hint"></p>
+        <p><kbd>Tab</kbd> 采纳 <kbd>Esc</kbd> 忽略</p>
+      </div>
+      <div class="study-actions">
+        <button type="button" class="study-action" data-part="format">
+          <span class="study-action-icon" aria-hidden="true">≡</span>
+          <span><strong>整理格式</strong><small>整理标题、列表和代码块</small></span>
+          <span class="study-action-arrow" aria-hidden="true">›</span>
+        </button>
+        <button type="button" class="study-action" data-part="diagram" aria-expanded="false">
+          <span class="study-action-icon study-flow-icon" aria-hidden="true">↳</span>
+          <span><strong>生成流程图</strong><small>将流程描述转成 Mermaid</small></span>
+          <span class="study-action-arrow" aria-hidden="true">›</span>
+        </button>
+      </div>
+      <form class="study-action-form" data-part="diagram-form" hidden>
+        <label>流程描述<textarea data-part="description" rows="5" placeholder="例如：先读取题目，再尝试独立解答，最后检查结果。"></textarea></label>
+        <div class="study-form-buttons">
+          <button type="button" class="study-plain-button" data-part="close-diagram">取消</button>
+          <button type="submit" class="study-primary-button" data-part="generate">生成并插入</button>
+        </div>
+      </form>
+      <div class="study-action-form" data-part="format-review" hidden>
+        <div class="study-format-review-heading"><strong>整理预览</strong><span data-part="format-scope"></span></div>
+        <div class="study-diff-legend"><ins>新增</ins><del>删除</del></div>
+        <pre class="study-format-diff" data-part="formatted" role="region" aria-label="整理预览" tabindex="0"></pre>
+        <div class="study-form-buttons">
+          <button type="button" class="study-plain-button" data-part="discard-format">取消</button>
+          <button type="button" class="study-primary-button" data-part="apply-format">应用整理</button>
+        </div>
+      </div>
+      <div class="study-action-form" data-part="diagram-ready" hidden>
+        <div class="study-form-buttons">
+          <button type="button" class="study-plain-button" data-part="discard-diagram">取消</button>
+          <button type="button" class="study-primary-button" data-part="insert-diagram">插入生成的流程图</button>
+        </div>
+      </div>
+      <p class="study-assistant-tip">在正文输入「以下是流程图例：」并回车，可根据前文画图。</p>
+      <p class="study-assistant-message" data-part="status" role="status" aria-live="polite" hidden></p>
+    </aside>
+  </div>
+`
+
+export async function mountStudyMarkdownEditor(
+  root: HTMLElement,
+  { markdown = '', assistant = createLocalMarkdownAssistant(), onChange }: StudyMarkdownEditorOptions = {},
+): Promise<StudyMarkdownEditor> {
+  root.innerHTML = layout
+  const part = <T extends HTMLElement>(name: string) => root.querySelector<T>(`[data-part="${name}"]`)!
+  const visual = part('visual')
+  const source = part<HTMLTextAreaElement>('source')
+  const visualTab = part('visual-tab')
+  const sourceTab = part('source-tab')
+  const symbolButton = part<HTMLButtonElement>('symbols')
+  const symbolPicker = part<HTMLFormElement>('symbol-picker')
+  const symbolQuery = part<HTMLInputElement>('symbol-query')
+  const symbolResults = part('symbol-results')
+  const completion = part<HTMLInputElement>('completion')
+  const toolbar = part('rich-toolbar')
+  const heading = part<HTMLSelectElement>('heading-select')
+  const formatButton = part<HTMLButtonElement>('format')
+  const diagramButton = part<HTMLButtonElement>('diagram')
+  const diagramForm = part<HTMLFormElement>('diagram-form')
+  const description = part<HTMLTextAreaElement>('description')
+  const generateButton = part<HTMLButtonElement>('generate')
+  const formatReview = part('format-review')
+  const formatScope = part('format-scope')
+  const formatted = part('formatted')
+  const diagramReady = part('diagram-ready')
+  const status = part('status')
+  const events = new AbortController()
+  const eventOptions = { signal: events.signal }
+
+  let sourceMode = false
+  let lastPublished = markdown
+  let pending: AbortController | undefined
+  let proposal: FormatProposal | undefined
+  let generated: string | undefined
+  let symbolChoices: MathChoice[] = []
+
+  function showAssistant() {
+    part('provider').textContent = assistant.label
+    part('completion-hint').textContent = assistant.label === '本地规则' ? '试写「例如」「分数：」或「积分：」' : '停顿时显示建议，也可按 Alt + Enter'
+  }
+  showAssistant()
+
+  function notify(message: string, error = false) {
+    status.textContent = message
+    status.hidden = !message
+    status.classList.toggle('study-error', error)
+  }
+
+  const crepe = new CrepeBuilder({ root: visual, defaultValue: markdown })
+    .addFeature(cursor)
+    .addFeature(listItem)
+    .addFeature(linkTooltip)
+    .addFeature(blockEdit, {
+      textGroup: {
+        label: '文本', text: { label: '正文' },
+        h1: { label: '一级标题' }, h2: { label: '二级标题' }, h3: { label: '三级标题' },
+        h4: { label: '四级标题' }, h5: { label: '五级标题' }, h6: { label: '六级标题' },
+        quote: { label: '引用' }, divider: { label: '分隔线' },
+      },
+      listGroup: {
+        label: '列表', bulletList: { label: '项目列表' }, orderedList: { label: '有序列表' }, taskList: { label: '待办列表' },
+      },
+      advancedGroup: { label: '插入', codeBlock: { label: '代码块' }, table: { label: '表格' }, math: { label: '块公式' } },
+    })
+    .addFeature(placeholder, { text: '开始写笔记，或输入 / 插入格式…', mode: 'doc' })
+    .addFeature(selectionToolbar)
+    .addFeature(codeMirror, {
+      languages,
+      renderPreview: mermaidCodePreview,
+      previewOnlyByDefault: true,
+      previewToggleText: (previewOnly: boolean) => previewOnly ? '查看代码' : '隐藏代码',
+      searchPlaceholder: '搜索语言',
+      noResultText: '没有匹配语言',
+      copyText: '复制代码',
+      previewLabel: '预览',
+    })
+    .addFeature(table)
+    .addFeature(latex)
+
+  crepe.editor.config((ctx) => {
+    ctx.update(editorViewOptionsCtx, (previous) => ({
+      ...previous,
+      attributes: { role: 'textbox', 'aria-multiline': 'true', 'aria-label': '可视笔记', spellcheck: 'false' },
+    }))
+    ctx.update(remarkStringifyOptionsCtx, (previous) => ({ ...previous, bullet: '-' as const, fence: '`' as const }))
+  }).use(inlineAssistant({
+    assistant: () => assistant,
+    completionEnabled: () => completion.checked && !sourceMode,
+    onDiagramCue: (text) => { void generateDiagram(text, true) },
+    onCompletionError: () => notify('补全暂时失败，可以继续编辑。', true),
+  }))
+
+  function publish(value: string) {
+    if (value === lastPublished) return
+    lastPublished = value
+    onChange?.(value)
+  }
+
+  crepe.on((listener) => listener.markdownUpdated(() => {
+    if (!sourceMode) publish(crepe.getMarkdown())
+  }))
+  try {
+    await crepe.create()
+  } catch (error) {
+    await crepe.destroy()
+    throw error
+  }
+  const view = crepe.editor.action((ctx) => ctx.get(editorViewCtx))
+
+  function getMarkdown() {
+    return sourceMode ? source.value : crepe.getMarkdown()
+  }
+
+  function setMarkdown(value: string, { resetHistory = false } = {}) {
+    setSymbolPicker(false)
+    if (resetHistory) {
+      crepe.editor.action(replaceAll(value, true))
+      resetAssistantActions()
+    } else if (!sourceMode) crepe.editor.action(replaceAll(value))
+    if (sourceMode) source.value = value
+    publish(getMarkdown())
+  }
+
+  function focus() {
+    if (sourceMode) source.focus()
+    else view.focus()
+  }
+
+  function setMode(showSource: boolean) {
+    if (showSource === sourceMode) return
+    try {
+      if (showSource) source.value = crepe.getMarkdown()
+      else if (source.value !== crepe.getMarkdown()) crepe.editor.action(replaceAll(source.value))
+    } catch {
+      notify('这段源码无法载入可视编辑，可以在这里继续修改。', true)
+      return
+    }
+    sourceMode = showSource
+    setSymbolPicker(false)
+    visual.hidden = showSource
+    toolbar.hidden = showSource
+    source.hidden = !showSource
+    sourceTab.setAttribute('aria-pressed', String(showSource))
+    visualTab.setAttribute('aria-pressed', String(!showSource))
+    publish(getMarkdown())
+    focus()
+  }
+
+  const commands = {
+    undo: callCommand(undoCommand.key),
+    redo: callCommand(redoCommand.key),
+    bold: callCommand(toggleStrongCommand.key),
+    italic: callCommand(toggleEmphasisCommand.key),
+    list: callCommand(wrapInBulletListCommand.key),
+    code: callCommand(createCodeBlockCommand.key),
+  }
+
+  toolbar.querySelectorAll<HTMLButtonElement>('[data-command]').forEach((button) => {
+    button.addEventListener('pointerdown', (event) => event.preventDefault(), eventOptions)
+    button.addEventListener('click', () => {
+      crepe.editor.action(commands[button.dataset.command as keyof typeof commands])
+      focus()
+    }, eventOptions)
+  })
+  heading.addEventListener('change', () => {
+    crepe.editor.action(callCommand(wrapInHeadingCommand.key, Number(heading.value)))
+    focus()
+  }, eventOptions)
+  crepe.on((listener) => listener.selectionUpdated((_ctx, selection) => {
+    const node = selection.$from.parent
+    heading.value = node.type.name === 'heading' && node.attrs.level <= 3 ? String(node.attrs.level) : '0'
+  }))
+
+  function showSymbols() {
+    symbolChoices = searchMathSymbols(symbolQuery.value)
+    if (symbolChoices.length === 0) {
+      symbolResults.textContent = '没有匹配的数学符号。'
+      return
+    }
+    symbolResults.replaceChildren(...symbolChoices.map((choice, index) => {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.dataset.symbolIndex = String(index)
+      const glyph = document.createElement('span')
+      glyph.className = 'study-symbol-glyph'
+      glyph.setAttribute('aria-hidden', 'true')
+      glyph.textContent = choice.glyph
+      button.append(glyph, choice.label)
+      return button
+    }))
+  }
+
+  function setSymbolPicker(open: boolean) {
+    symbolPicker.hidden = !open
+    symbolButton.setAttribute('aria-expanded', String(open))
+    if (!open) return
+    symbolQuery.value = ''
+    showSymbols()
+    symbolQuery.focus()
+  }
+
+  function insertMathChoice({ glyph, latex }: MathChoice) {
+    const text = latex ? `$${latex}$` : glyph
+    if (sourceMode) {
+      source.setRangeText(text, source.selectionStart, source.selectionEnd, 'end')
+    } else {
+      const { state } = view
+      const { parent } = state.selection.$from
+      const tr = closeHistory(state.tr)
+      if (latex && parent.inlineContent && !parent.type.spec.code) {
+        tr.replaceSelectionWith(state.schema.nodes.math_inline.create({ value: latex }), false)
+      } else tr.insertText(text)
+      view.dispatch(tr.scrollIntoView())
+    }
+    publish(getMarkdown())
+    setSymbolPicker(false)
+    focus()
+  }
+
+  symbolButton.addEventListener('click', () => {
+    if (symbolPicker.hidden) setSymbolPicker(true)
+    else { setSymbolPicker(false); focus() }
+  }, eventOptions)
+  symbolQuery.addEventListener('input', showSymbols, eventOptions)
+  symbolPicker.addEventListener('submit', (event) => {
+    event.preventDefault()
+    if (symbolChoices[0]) insertMathChoice(symbolChoices[0])
+  }, eventOptions)
+  symbolPicker.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || event.isComposing) return
+    event.preventDefault()
+    setSymbolPicker(false)
+    focus()
+  }, eventOptions)
+  symbolPicker.addEventListener('focusout', (event) => {
+    const target = event.relatedTarget
+    if (target instanceof Node && target !== symbolButton && !symbolPicker.contains(target)) setSymbolPicker(false)
+  }, eventOptions)
+  symbolResults.addEventListener('click', (event) => {
+    if (!(event.target instanceof Element)) return
+    const button = event.target.closest<HTMLButtonElement>('button[data-symbol-index]')
+    const choice = button && symbolChoices[Number(button.dataset.symbolIndex)]
+    if (choice) insertMathChoice(choice)
+  }, eventOptions)
+
+  function setDiagramForm(open: boolean) {
+    diagramForm.hidden = !open
+    diagramButton.setAttribute('aria-expanded', String(open))
+  }
+
+  function dismissFormat() {
+    proposal = undefined
+    formatReview.hidden = true
+    formatted.replaceChildren()
+  }
+
+  function dismissDiagram() {
+    generated = undefined
+    diagramReady.hidden = true
+  }
+
+  function startOperation(message: string) {
+    pending?.abort()
+    pending = new AbortController()
+    dismissFormat()
+    dismissDiagram()
+    formatButton.disabled = true
+    diagramButton.disabled = true
+    generateButton.disabled = true
+    notify(message)
+    return pending
+  }
+
+  function finishOperation(controller: AbortController) {
+    if (pending !== controller) return
+    pending = undefined
+    formatButton.disabled = false
+    diagramButton.disabled = false
+    generateButton.disabled = false
+  }
+
+  function resetAssistantActions() {
+    if (pending) {
+      pending.abort()
+      finishOperation(pending)
+    }
+    dismissFormat()
+    dismissDiagram()
+    setDiagramForm(false)
+    notify('')
+  }
+
+  function formatRange(): FormatRange | null | undefined {
+    if (sourceMode) {
+      const { selectionStart, selectionEnd } = source
+      if (selectionStart === selectionEnd) return
+      const tree = crepe.editor.action((ctx) => ctx.get(remarkCtx).parse(source.value))
+      let start: number | undefined
+      let end: number | undefined
+      for (const block of tree.children) {
+        const from = block.position?.start.offset
+        const to = block.position?.end.offset
+        if (from === undefined || to === undefined || to <= selectionStart || from >= selectionEnd) continue
+        start ??= from
+        end = to
+      }
+      return start !== undefined && end !== undefined ? { from: start, to: end } : null
+    }
+
+    const { selection } = view.state
+    if (selection.empty) return
+    const { $from, $to } = selection
+    const from = $from.depth ? $from.before(1) : $from.pos
+    let to = $to.pos
+    if ($to.depth) {
+      const firstPosition = $to.start(1) + Selection.atStart($to.node(1)).from
+      to = $to.pos === firstPosition ? $to.before(1) : $to.after(1)
+    }
+    return from < to ? { from, to } : null
+  }
+
+  async function proposeFormat() {
+    const before = getMarkdown()
+    if (!before.trim()) {
+      notify('写一些内容后再整理格式。')
+      return
+    }
+    const initialSourceMode = sourceMode
+    const doc = sourceMode ? undefined : view.state.doc
+    setDiagramForm(false)
+    const controller = startOperation('正在整理格式…')
+    try {
+      const range = formatRange()
+      if (range === null) {
+        notify('选区里没有可整理的内容。')
+        return
+      }
+      let original = before
+      if (range) {
+        original = doc
+          ? crepe.editor.action((ctx) => ctx.get(serializerCtx)(doc.copy(doc.content.cut(range.from, range.to))))
+          : before.slice(range.from, range.to)
+      }
+      let after = await assistant.format(original, controller.signal)
+      if (controller.signal.aborted) return
+      if (after.trimEnd() === original.trimEnd()) {
+        notify('当前 Markdown 格式已整理。')
+        return
+      }
+      if (!after.trim()) throw new Error('整理结果为空。')
+      if (range && initialSourceMode) after = after.replace(/(?:\r\n|\n|\r)+$/, '')
+      proposal = { before, after, range, doc, sourceMode: initialSourceMode }
+      showFormatDiff(formatted, original, after)
+      formatScope.textContent = range ? '选中块' : '整篇笔记'
+      formatReview.hidden = false
+      notify('')
+    } catch {
+      if (!controller.signal.aborted) notify('整理失败，可以重试。', true)
+    } finally {
+      finishOperation(controller)
+    }
+  }
+
+  function diagramContext() {
+    if (sourceMode) return (source.value.slice(source.selectionStart, source.selectionEnd) || source.value.slice(0, source.selectionEnd || undefined)).slice(-4500)
+    const { doc, selection } = view.state
+    if (!selection.empty) return doc.textBetween(selection.from, selection.to, '\n', '\n').slice(-4500)
+    const { $from } = selection
+    if (!$from.depth) return earlierText(doc, $from.pos)
+    const block = $from.node(1)
+    const text = block.textBetween(0, block.content.size, '\n', '\n').trim()
+    return text && !block.type.spec.code && block.type.name !== 'heading' ? text : earlierText(doc, $from.before(1))
+  }
+
+  function insertDiagram(code: string, restoreFocus = true) {
+    if (sourceMode) {
+      const prefix = source.value && !source.value.endsWith('\n\n') ? (source.value.endsWith('\n') ? '\n' : '\n\n') : ''
+      source.setRangeText(`${prefix}${fencedCode('mermaid', code)}\n`, source.value.length, source.value.length, 'end')
+      publish(source.value)
+    } else {
+      const { state } = view
+      const { $to } = state.selection
+      const to = $to.depth ? $to.after(1) : $to.pos
+      const empty = $to.depth === 1 && $to.parent.type.name === 'paragraph' && !$to.parent.content.size
+      const from = empty ? $to.before(1) : to
+      const block = state.schema.nodes.code_block.create({ language: 'mermaid' }, state.schema.text(code))
+      const paragraph = state.schema.nodes.paragraph.create()
+      const tr = closeHistory(state.tr).replaceWith(from, to, [block, paragraph])
+      view.dispatch(tr.setSelection(TextSelection.create(tr.doc, from + block.nodeSize + 1)).scrollIntoView())
+      publish(getMarkdown())
+    }
+    setDiagramForm(false)
+    dismissDiagram()
+    notify('已插入 Mermaid 流程图。')
+    if (restoreFocus) focus()
+  }
+
+  async function generateDiagram(text: string, automatic = false) {
+    if (!text.trim()) {
+      setDiagramForm(true)
+      notify('写出至少两个步骤，再生成流程图。')
+      description.focus()
+      return
+    }
+    const initialMode = sourceMode
+    const before = getMarkdown()
+    const selection = view.state.selection
+    const controller = startOperation('正在生成流程图…')
+    try {
+      const result = await assistant.diagram(text.trim(), controller.signal)
+      if (controller.signal.aborted) return
+      if (!result) {
+        setDiagramForm(true)
+        description.value = text
+        notify('请补充步骤顺序，或用「如果…否则…」写清分支。')
+        return
+      }
+      const code = await validateFlowchart(result)
+      if (controller.signal.aborted) return
+      if (initialMode !== sourceMode || before !== getMarkdown() || (!sourceMode && !view.state.selection.eq(selection))) {
+        generated = code
+        setDiagramForm(false)
+        diagramReady.hidden = false
+        notify(sourceMode ? '流程图已生成。可以插入到笔记末尾。' : '流程图已生成。可以插入到当前编辑位置。')
+      } else insertDiagram(code, !automatic || view.hasFocus())
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setDiagramForm(true)
+        if (automatic) description.value = text
+        notify(error instanceof Error ? error.message : '生成失败，可以重试。', true)
+      }
+    } finally {
+      finishOperation(controller)
+    }
+  }
+
+  visualTab.addEventListener('click', () => setMode(false), eventOptions)
+  sourceTab.addEventListener('click', () => setMode(true), eventOptions)
+  source.addEventListener('input', () => publish(source.value), eventOptions)
+  completion.addEventListener('change', () => view.dispatch(view.state.tr.setMeta(suggestionKey, null)), eventOptions)
+  formatButton.addEventListener('click', () => { void proposeFormat() }, eventOptions)
+  part('discard-format').addEventListener('click', dismissFormat, eventOptions)
+  part('apply-format').addEventListener('click', () => {
+    if (!proposal) return
+    const { before, after, range, doc, sourceMode: initialSourceMode } = proposal
+    if (initialSourceMode !== sourceMode || before !== getMarkdown() || (doc && doc !== view.state.doc)) {
+      dismissFormat()
+      notify('笔记已有新编辑，请重新整理。')
+      return
+    }
+    try {
+      if (!range) setMarkdown(after)
+      else if (sourceMode) {
+        source.setRangeText(after, range.from, range.to, 'end')
+        publish(source.value)
+      } else {
+        const parsed = crepe.editor.action((ctx) => ctx.get(parserCtx)(after))
+        if (!parsed) throw new Error('整理结果无法载入')
+        view.dispatch(closeHistory(view.state.tr).replaceWith(range.from, range.to, parsed.content).scrollIntoView())
+        publish(getMarkdown())
+      }
+      dismissFormat()
+      notify('已应用整理。')
+      focus()
+    } catch {
+      notify('整理结果无法载入，请重试。', true)
+    }
+  }, eventOptions)
+  diagramButton.addEventListener('click', () => {
+    if (!diagramForm.hidden) {
+      setDiagramForm(false)
+      return
+    }
+    dismissFormat()
+    dismissDiagram()
+    description.value = diagramContext()
+    setDiagramForm(true)
+    description.focus()
+  }, eventOptions)
+  part('close-diagram').addEventListener('click', () => {
+    if (pending) {
+      pending.abort()
+      finishOperation(pending)
+      notify('')
+    }
+    setDiagramForm(false)
+  }, eventOptions)
+  diagramForm.addEventListener('submit', (event) => {
+    event.preventDefault()
+    void generateDiagram(description.value)
+  }, eventOptions)
+  part('discard-diagram').addEventListener('click', () => { dismissDiagram(); notify('') }, eventOptions)
+  part('insert-diagram').addEventListener('click', () => { if (generated) insertDiagram(generated) }, eventOptions)
+
+  return {
+    getMarkdown,
+    setMarkdown,
+    setAssistant(next) {
+      if (assistant === next) return
+      assistant = next
+      resetAssistantActions()
+      view.dispatch(view.state.tr.setMeta(suggestionKey, null))
+      showAssistant()
+    },
+    focus,
+    async destroy() {
+      pending?.abort()
+      events.abort()
+      await crepe.destroy()
+      root.replaceChildren()
+    },
+  }
+}
