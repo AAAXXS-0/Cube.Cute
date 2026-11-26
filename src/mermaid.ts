@@ -38,6 +38,12 @@ export async function validateFlowchart(result: string): Promise<string> {
   return code
 }
 
+export async function renderMermaidSvg(code: string): Promise<string> {
+  const engine = await loadMermaid()
+  const { svg } = await engine.render(`study-mermaid-${++renderId}`, code)
+  return svg
+}
+
 export function mermaidCodePreview(
   language: string,
   code: string,
@@ -65,7 +71,7 @@ export function mermaidCodePreview(
       if (stale) return
       if (!(await engine.parse(source, { suppressErrors: true }))) throw new Error('Invalid Mermaid')
       if (stale) return
-      const { svg } = await engine.render(`study-mermaid-${++renderId}`, source)
+      const svg = await renderMermaidSvg(source)
       if (stale) return
       if (watcher) lastGoodPreviews.set(watcher, svg)
       applyPreview(`<div class="study-mermaid-preview" role="img" aria-label="Mermaid 流程图">${svg}</div>`)

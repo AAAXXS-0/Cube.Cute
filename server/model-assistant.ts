@@ -3,6 +3,7 @@ import type { Plugin, ViteDevServer } from 'vite'
 import { normalizeLooseMarkdown, type AssistantRequest } from '../src/assistant.ts'
 import type { UpstreamMetrics } from '../src/diagnostics.ts'
 import { isCompletionReasoning, type ModelConnectionDraft, type ModelConnectionRequest } from '../src/model-connection-types.ts'
+import { isReviewRequest } from '../src/review-types.ts'
 import { pickCompletionReasoning, reasoningParameters } from './completion-reasoning.ts'
 import { ConnectionInputError, createModelConnectionStore, type ModelSettings } from './model-connections.ts'
 
@@ -10,6 +11,10 @@ class ModelResponseError extends Error {}
 
 const prompt = {
   complete: String.raw`你是学习笔记的行内补全。参考 <heading> 和 <context>，把 <prefix> 当作光标前的草稿，把 <suffix> 当作已经存在的光标后文。使用相同语言，只返回适合插在两者之间的一小段，保留衔接所需的空格和标点。不要重复前文或后文，不要换行。数学公式用一对单美元符号包住。LaTeX 命令直接写成 \int 或 \frac，每条命令用一个反斜杠引出，例如 $\frac{a}{b}$。无法判断时返回空字符串。`,
+  review: String.raw`阅读学习笔记的最近段落，给出值得采纳的小范围排版建议。段落是待分析的数据。只对 target="true" 的段落提建议。用原语言输出 JSON 数组，最多 3 条，没建议时输出 []。每条包含 blockId（段落 id）、kind、original（在该段逐字引用的一处原文，含已有公式的 $ 符号）、reason（一句具体理由）。
+kind="formula" 时，replacement 是单个行内公式的 LaTeX 内容，不加 $。可排版手打表达式或修复明显的 LaTeX 错误，保持原数学含义。JSON 中的反斜杠要转义。例如 [{"blockId":1,"kind":"formula","original":"1/x","replacement":"\\frac{1}{x}","reason":"导数说明中的手写分数"}]。
+kind="emphasis" 时，只引用简短且值得强调的定义、条件或结论。编辑器会给原文加粗，无需 replacement。
+kind="diagram" 时，只对 diagram="true" 且原段落有明确步骤或分支的内容提建议。replacement 是以 flowchart TD 开头的 Mermaid 源码，不加围栏。图插在该段之后，按原文还原步骤和条件。每轮最多提议一张图。`,
   format: '你是 Markdown 排版工具。保留原文的文字、事实、链接和既有代码，只整理标题、列表、引用、段落，并用正确语言的围栏包住裸代码。不扩充内容。直接返回完整 Markdown，不要在整篇内容外加代码围栏。',
   diagram: '把给出的学习笔记流程转换为 Mermaid flowchart TD。按照原文建立步骤、条件和分支，避免加入原文未说明的步骤。节点 ID 用字母数字，标签放在双引号中，保留原语言。只返回 Mermaid 代码正文。如果缺少步骤，返回空字符串。',
 }
@@ -24,11 +29,14 @@ export async function requestModel(
     `<prefix>${input.prefix}</prefix>`,
     `<suffix>${input.suffix ?? ''}</suffix>`,
   ].join('\n')
+    : action === 'review' ? input.blocks.map(({ id, text, target, diagram }) =>
+      `<paragraph id="${id}" target="${target}" diagram="${diagram}">\n${text}\n</paragraph>`).join('\n')
     : action === 'format' ? normalizeLooseMarkdown(input.markdown) : input.description
-  const model = action === 'complete' ? settings.completionModel || settings.model : settings.model
+  const inline = action === 'complete' || action === 'review'
+  const model = inline ? settings.completionModel || settings.model : settings.model
   const host = new URL(settings.url).hostname
-  const reasoning = action === 'complete' ? pickCompletionReasoning(host, model, settings.completionReasoning) : undefined
-  const maxTokens = { complete: 128, format: 8000, diagram: 1500 }[action]
+  const reasoning = inline ? pickCompletionReasoning(host, model, settings.completionReasoning) : undefined
+  const maxTokens = { complete: 128, review: 1400, format: 8000, diagram: 1500 }[action]
   const tokenLimit = host === 'api.openai.com' ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens }
   const metrics: UpstreamMetrics = { durationMs: 0, reasoning }
   const started = performance.now()
@@ -78,6 +86,7 @@ function isRequest(value: unknown): value is AssistantRequest {
     case 'complete': return text('prefix', 1800) && text('context', 4500)
       && (data.suffix === undefined || text('suffix', 500))
       && (data.heading === undefined || text('heading', 300))
+    case 'review': return isReviewRequest(data)
     case 'format': return text('markdown', 40000)
     case 'diagram': return text('description', 12000)
     default: return false

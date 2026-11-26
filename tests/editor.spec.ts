@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { expect, test, type Page } from '@playwright/test'
+import type { ReviewBlock, ReviewSuggestion } from '../src/review-types.ts'
 
 const visualTab = (page: Page) => page.getByRole('button', { name: '可视编辑', exact: true })
 const sourceTab = (page: Page) => page.getByRole('button', { name: 'Markdown', exact: true })
@@ -139,6 +140,118 @@ test('reviews extra LaTeX backslashes after accepting a continuation', async ({ 
   const markdown = await source(page).inputValue()
   expect(markdown).toContain(`$${repaired}$ 在 $n=-1$ 时的特殊情况，接着讨论。`)
   expect(markdown).toContain(`$${matrix}$`)
+})
+
+test('reviews accepted model text and applies formula, emphasis and diagram suggestions independently', async ({ page }) => {
+  const flow = '先读取题目。条件充足时直接计算，否则先补充条件。'
+  const later = '第二个结论需要独立验证'
+  const reviewInputs: ReviewBlock[][] = []
+  await page.route('**/api/study-markdown-connections', (route) => route.fulfill({
+    json: { activeId: 'fake', connections: [{ id: 'fake', name: '测试', url: 'https://example.com/v1', model: 'fake', hasKey: false }] },
+  }))
+  await page.route('**/api/study-markdown-assistant?*', (route) => {
+    const input = route.request().postDataJSON()
+    if (input.action === 'complete') {
+      return route.fulfill({ json: { result: input.prefix === '输入必须有序。' ? flow : null } })
+    }
+    const blocks: ReviewBlock[] = input.blocks
+    reviewInputs.push(blocks)
+    const suggestions: ReviewSuggestion[] = []
+    for (const block of blocks.filter(({ target }) => target)) {
+      if (block.text.includes('sqrt(1+x^2)')) {
+        suggestions.push({ blockId: block.id, kind: 'formula', original: 'sqrt(1+x^2)', replacement: String.raw`\sqrt{1+x^2}`, reason: '根号表达式适合排成行内公式' })
+      }
+      if (block.text.includes('输入必须有序')) {
+        suggestions.push({ blockId: block.id, kind: 'emphasis', original: '输入必须有序', reason: '这是适用条件' })
+      }
+      if (block.text.includes(flow) && block.diagram) {
+        suggestions.push({
+          blockId: block.id, kind: 'diagram', original: flow, reason: '把两个条件分支画出来',
+          replacement: 'flowchart TD\nA["读取题目"] --> B{"条件充足"}\nB -->|是| C["计算"]\nB -->|否| D["补充条件"]',
+        })
+      }
+      if (block.text.includes(later)) {
+        suggestions.push({ blockId: block.id, kind: 'emphasis', original: later, reason: '提醒读者验证结论' })
+      }
+    }
+    return route.fulfill({ json: { result: JSON.stringify(suggestions) } })
+  })
+
+  await openDraft(page, '平方根写作 sqrt(1+x^2)。')
+  await visualTab(page).click()
+  await visual(page).press('Control+End')
+  await page.keyboard.press('Enter')
+  await page.keyboard.insertText('输入必须有序。')
+  await expect(visual(page).locator('.study-completion-ghost')).toContainText(flow)
+  await page.keyboard.press('Tab')
+  await expect(page.getByText('上文有 3 处建议', { exact: false })).toBeVisible()
+  expect(reviewInputs.at(-1)?.[1]?.text).toContain(flow)
+
+  await page.keyboard.press('Alt+Enter')
+  const review = page.getByRole('region', { name: '前序文本检查' })
+  await expect(review.locator('.katex-html .sqrt')).toBeVisible()
+  await expect(review.locator('.study-preceding-comparison strong')).toHaveText('输入必须有序')
+  await expect(review.getByRole('img', { name: '建议的流程图' }).locator('svg')).toBeVisible()
+  await review.getByRole('button', { name: '采纳 流程图' }).click()
+  await expect(visual(page).locator('.study-mermaid-preview svg')).toBeVisible()
+  await review.getByRole('button', { name: '忽略 重点强调' }).click()
+  await review.getByRole('button', { name: '采纳 sqrt(1+x^2)' }).click()
+  await expect(review).toBeHidden()
+  await expect(visual(page)).toBeFocused()
+
+  await page.keyboard.insertText(`${later}。`)
+  await expect(page.getByText('上文有 1 处建议', { exact: false })).toBeVisible()
+  await page.keyboard.press('Alt+Enter')
+  await expect(review.locator('.study-preceding-comparison strong')).toHaveText(later)
+  await review.getByRole('button', { name: '采纳 重点强调' }).click()
+  await sourceTab(page).click()
+  const markdown = await source(page).inputValue()
+  expect(markdown).toContain(String.raw`$\sqrt{1+x^2}$`)
+  expect(markdown).toContain(`${flow}**${later}**。`)
+  expect(markdown).toContain('```mermaid\nflowchart TD')
+  expect(markdown).not.toContain('**输入必须有序**')
+})
+
+test('drops stale model review results and rejects ambiguous matches', async ({ page }) => {
+  let releaseOld!: () => void
+  const delayed = new Promise<void>((resolve) => { releaseOld = resolve })
+  let startedOld!: () => void
+  const oldRequest = new Promise<void>((resolve) => { startedOld = resolve })
+  await page.route('**/api/study-markdown-connections', (route) => route.fulfill({
+    json: { activeId: 'fake', connections: [{ id: 'fake', name: '测试', url: 'https://example.com/v1', model: 'fake', hasKey: false }] },
+  }))
+  await page.route('**/api/study-markdown-assistant?*', async (route) => {
+    const input = route.request().postDataJSON()
+    if (input.action !== 'review') return route.fulfill({ json: { result: null } })
+    if (input.blocks[0].text.includes('旧结论')) {
+      startedOld()
+      await delayed
+      return route.fulfill({ json: { result: JSON.stringify([
+        { blockId: 1, kind: 'emphasis', original: '旧结论', reason: '等待中的旧建议' },
+      ]) } }).catch(() => {})
+    }
+    return route.fulfill({ json: { result: JSON.stringify([
+      { blockId: 1, kind: 'emphasis', original: '重复', reason: '这两个位置有歧义' },
+      { blockId: 1, kind: 'emphasis', original: '新结论', reason: '这是现在的结论' },
+    ]) } })
+  })
+  await openDraft(page, '')
+  await visualTab(page).click()
+  await page.keyboard.insertText('旧结论。')
+  await oldRequest
+  try {
+    await page.keyboard.press('Control+a')
+    await page.keyboard.insertText('重复，重复。新结论。')
+  } finally {
+    releaseOld()
+  }
+  await expect(page.getByText('上文有 1 处建议', { exact: false })).toBeVisible()
+  await page.keyboard.press('Alt+Enter')
+  const review = page.getByRole('region', { name: '前序文本检查' })
+  await expect(review.locator('.study-preceding-comparison strong')).toHaveText('新结论')
+  await review.getByRole('button', { name: '采纳 重点强调' }).click()
+  await sourceTab(page).click()
+  await expect(source(page)).toHaveValue(/^重复，重复。\*\*新结论\*\*。\n?$/)
 })
 
 test('reviews and applies formatting from the visual editor', async ({ page }) => {

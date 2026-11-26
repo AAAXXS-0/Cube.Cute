@@ -105,6 +105,27 @@ test('requests thinking off for Qwen3.8 Flash on Model Studio workspace endpoint
   })
 })
 
+test('sends prior text review to the configured completion model with raw LaTeX in context', async (context) => {
+  const settings = {
+    url: 'https://ws-fixture.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions',
+    model: 'main-model',
+    completionModel: 'qwen3.8-flash',
+    completionReasoning: 'auto' as const,
+  }
+  const formula = String.raw`$\int x\,dx$`
+  context.mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL, config?: RequestInit) => {
+    const request = JSON.parse(String(config?.body))
+    assert.equal(request.model, settings.completionModel)
+    assert.equal(request.reasoning_effort, 'none')
+    assert.equal(request.max_tokens, 1400)
+    assert.match(request.messages[0].content, /blockId/)
+    assert.equal(request.messages[1].content, `<paragraph id="1" target="true" diagram="false">\n积分 ${formula}\n</paragraph>`)
+    return Response.json({ choices: [{ message: { content: '[]' }, finish_reason: 'stop' }] })
+  })
+  const blocks = [{ id: 1, text: `积分 ${formula}`, target: true, diagram: false }]
+  assert.equal(await requestModel(settings, { action: 'review', blocks }, new AbortController().signal), '[]')
+})
+
 test('reopens stored model connections and retains the API key when editing', (context) => {
   const directory = mkdtempSync(fileURLToPath(new URL('../node_modules/.study-model-connections-', import.meta.url)))
   const file = join(directory, 'connections.json')

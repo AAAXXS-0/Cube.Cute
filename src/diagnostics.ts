@@ -2,6 +2,7 @@ import { isCompletionReasoning, type AppliedReasoning } from './model-connection
 
 export const diagnosticActions = {
   complete: '行内补全',
+  review: '前序文本检查',
   format: '整理格式',
   diagram: '生成 Mermaid',
   'models-read': '读取模型连接',

@@ -26,7 +26,11 @@ import { showFormatDiff } from './format-review.ts'
 import { earlierText, inlineAssistant, suggestionKey } from './inline-assistant.ts'
 import { searchMathSymbols, type MathChoice } from './math-symbols.ts'
 import { mermaidCodePreview, validateFlowchart } from './mermaid.ts'
-import { precedingReview, precedingReviewKey, precedingSuggestions, samePrecedingSuggestion, type PrecedingSuggestion } from './preceding-review.ts'
+import { createModelReview } from './model-review.ts'
+import {
+  precedingReview, precedingReviewKey, precedingSuggestions, samePrecedingSuggestion, samePrecedingTarget,
+  type FormulaSuggestion, type PrecedingReviewUpdate, type PrecedingSuggestion,
+} from './preceding-review.ts'
 
 export interface StudyMarkdownEditorOptions {
   markdown?: string
@@ -198,6 +202,25 @@ export async function mountStudyMarkdownEditor(
   let generated: string | undefined
   let symbolChoices: MathChoice[] = []
   let displayedSuggestions: PrecedingSuggestion[] = []
+  let reviewProgress: 'idle' | 'checking' | 'error' = 'idle'
+  let applyingModelSuggestion = false
+
+  function isReviewTarget(target: EventTarget | null) {
+    return !precedingPanel.hidden && target instanceof Node
+      && (precedingPanel.contains(target) || precedingButton.contains(target))
+  }
+
+  const modelReview = createModelReview({
+    assistant: () => assistant,
+    enabled: () => !sourceMode,
+    focused: (editorView) => editorView.hasFocus() || isReviewTarget(editorView.dom.ownerDocument.activeElement),
+    onProgress(editorView, progress) {
+      if (reviewProgress === progress) return
+      reviewProgress = progress
+      refreshPreceding(editorView.state)
+    },
+    observeActivity,
+  })
 
   function showAssistant() {
     part('provider').textContent = assistant.label
@@ -248,12 +271,14 @@ export async function mountStudyMarkdownEditor(
       attributes: { role: 'textbox', 'aria-multiline': 'true', 'aria-label': '可视笔记', spellcheck: 'false' },
     }))
     ctx.update(remarkStringifyOptionsCtx, (previous) => ({ ...previous, bullet: '-' as const, fence: '`' as const }))
-  }).use(precedingReview(refreshPreceding)).use(inlineAssistant({
+  }).use(precedingReview(refreshPreceding, (editorView) => {
+    if (applyingModelSuggestion) modelReview.cancel(editorView)
+    else modelReview.schedule(editorView)
+  })).use(inlineAssistant({
     assistant: () => assistant,
     completionEnabled: () => completion.checked && !sourceMode,
     openPrecedingReview: () => openPreceding(true),
-    isReviewTarget: (target) => !precedingPanel.hidden && target instanceof Node
-      && (precedingPanel.contains(target) || precedingButton.contains(target)),
+    isReviewTarget,
     observeActivity,
     onDiagramCue: (text) => { void generateDiagram(text, true) },
     onCompletionError: () => notify('补全暂时失败，可以继续编辑。', true),
@@ -287,6 +312,7 @@ export async function mountStudyMarkdownEditor(
       crepe.editor.action(replaceAll(value, true))
       resetAssistantActions()
     } else if (!sourceMode) crepe.editor.action(replaceAll(value))
+    modelReview.reset(view)
     if (sourceMode) source.value = value
     publish(getMarkdown())
   }
@@ -306,6 +332,7 @@ export async function mountStudyMarkdownEditor(
       return
     }
     sourceMode = showSource
+    modelReview.cancel(view)
     setSymbolPicker(false)
     closePreceding()
     refreshPreceding(view.state)
@@ -436,12 +463,17 @@ export async function mountStudyMarkdownEditor(
     refreshPreceding(view.state)
     const first = precedingList.querySelector('button') ?? formatButton
     first.focus()
+    if (!onlyIfPending) modelReview.schedule(view, true)
     return true
   }
 
-  function suggestedFormula(state: EditorState, item: PrecedingSuggestion) {
+  function suggestedFormula(state: EditorState, item: FormulaSuggestion) {
     const { parent, parentOffset } = state.doc.resolve(item.from)
     return state.schema.nodes.math_inline.create({ value: item.latex }, null, parent.childAfter(parentOffset).node?.marks)
+  }
+
+  function mermaidBlock(state: EditorState, code: string) {
+    return state.schema.nodes.code_block.create({ language: 'mermaid' }, state.schema.text(code))
   }
 
   function resolvePrecedingSuggestion(item: PrecedingSuggestion, index: number, accept: boolean) {
@@ -452,14 +484,22 @@ export async function mountStudyMarkdownEditor(
       return
     }
     if (accept) {
-      const tr = closeHistory(state.tr).replaceWith(item.from, item.to, suggestedFormula(state, item))
+      const tr = closeHistory(state.tr)
+      if (item.kind === 'emphasis') tr.addMark(item.from, item.to, state.schema.marks.strong.create())
+      else if (item.kind === 'diagram') tr.insert(item.to, mermaidBlock(state, item.code))
+      else tr.replaceWith(item.from, item.to, suggestedFormula(state, item))
       const ghost = suggestionKey.getState(state)
       if (ghost && tr.selection.empty && tr.mapping.map(ghost.position) === tr.selection.from) {
         tr.setMeta(suggestionKey, { ...ghost, position: tr.selection.from })
       }
-      view.dispatch(tr)
-      view.dispatch(closeHistory(view.state.tr))
-    } else view.dispatch(state.tr.setMeta(precedingReviewKey, item))
+      applyingModelSuggestion = item.source === 'model'
+      try {
+        view.dispatch(tr)
+        view.dispatch(closeHistory(view.state.tr))
+      } finally {
+        applyingModelSuggestion = false
+      }
+    } else view.dispatch(state.tr.setMeta(precedingReviewKey, { type: 'ignore', item } satisfies PrecedingReviewUpdate))
 
     const next = precedingList.querySelectorAll<HTMLButtonElement>('.study-primary-button')
     if (next.length) next[Math.min(index, next.length - 1)].focus()
@@ -468,15 +508,22 @@ export async function mountStudyMarkdownEditor(
 
   function refreshPreceding(state: EditorState) {
     const items = sourceMode ? [] : precedingSuggestions(state)
-    precedingHint.textContent = items.length ? `上文有 ${items.length} 处建议 · Alt+Enter` : '查看公式建议与段落排版'
+    precedingHint.textContent = items.length ? `上文有 ${items.length} 处建议 · Alt+Enter`
+      : reviewProgress === 'checking' ? '正在检查上文…' : '查看公式、强调和流程图建议'
     if (precedingPanel.hidden) return
     precedingEmpty.hidden = items.length > 0
-    precedingEmpty.textContent = sourceMode ? '在可视编辑中查看公式建议。' : '光标前暂无公式建议。'
+    precedingEmpty.textContent = sourceMode ? '在可视编辑中查看上文建议。'
+      : reviewProgress === 'checking' ? '正在检查光标附近的段落…'
+      : reviewProgress === 'error' ? '检查暂时失败，重新打开可重试。'
+      : '光标前暂无建议。'
     if (items.length === displayedSuggestions.length && items.every((item, index) => {
       const previous = displayedSuggestions[index]
-      return samePrecedingSuggestion(item, previous) && item.context === previous.context
+      return samePrecedingSuggestion(item, previous) && item.context === previous.context && item.source === previous.source
     })) return
 
+    const active = precedingList.ownerDocument.activeElement?.closest<HTMLButtonElement>('button[data-review-choice]')
+    const oldIndex = active ? Array.from(precedingList.children).indexOf(active.closest('li')!) : -1
+    const focusedItem = displayedSuggestions[oldIndex]
     displayedSuggestions = items
     const serializer = DOMSerializer.fromSchema(state.schema)
     precedingList.replaceChildren(...items.map((item, index) => {
@@ -484,29 +531,49 @@ export async function mountStudyMarkdownEditor(
       const line = document.createElement('div')
       line.className = 'study-preceding-comparison'
       const isLatexRepair = item.kind === 'latex'
-      if (isLatexRepair) line.classList.add('study-preceding-latex')
+      if (isLatexRepair || item.kind === 'diagram' || item.text.length > 28) line.classList.add('study-preceding-stacked')
       const original = document.createElement('code')
       original.textContent = item.text
       const arrow = document.createElement('span')
       arrow.textContent = '→'
       arrow.setAttribute('aria-hidden', 'true')
-      line.append(original, arrow, serializer.serializeNode(suggestedFormula(state, item)))
+      line.append(original, arrow)
+      if (item.kind === 'emphasis') {
+        const emphasis = document.createElement('strong')
+        emphasis.textContent = item.text
+        line.append(emphasis)
+      } else if (item.kind === 'diagram') {
+        const diagram = document.createElement('div')
+        diagram.className = 'study-preceding-graphic'
+        diagram.setAttribute('role', 'img')
+        diagram.setAttribute('aria-label', '建议的流程图')
+        diagram.innerHTML = item.svg
+        line.append(diagram)
+      } else line.append(serializer.serializeNode(suggestedFormula(state, item)))
       const context = document.createElement('p')
-      context.textContent = isLatexRepair ? `疑似多余反斜杠 · ${item.context}` : item.context
+      context.textContent = isLatexRepair && !item.source ? `疑似多余反斜杠 · ${item.context}` : item.context
       const actions = document.createElement('div')
       actions.className = 'study-form-buttons'
       for (const [label, accept] of [['采纳', true], ['忽略', false]] as const) {
         const button = document.createElement('button')
         button.type = 'button'
+        button.dataset.reviewChoice = accept ? 'accept' : 'ignore'
         button.className = accept ? 'study-primary-button' : 'study-plain-button'
         button.textContent = label
-        button.setAttribute('aria-label', `${label} ${isLatexRepair ? '公式修复' : item.text}`)
+        const action = isLatexRepair ? '公式修复' : item.kind === 'emphasis' ? '重点强调' : item.kind === 'diagram' ? '流程图' : item.text
+        button.setAttribute('aria-label', `${label} ${action}`)
         button.addEventListener('click', () => resolvePrecedingSuggestion(item, index, accept))
         actions.append(button)
       }
       row.append(line, context, actions)
       return row
     }))
+    if (focusedItem) {
+      const match = items.findIndex((item) => samePrecedingTarget(item, focusedItem))
+      const row = precedingList.children[match < 0 ? Math.min(oldIndex, items.length - 1) : match]
+      const refocus = row?.querySelector<HTMLButtonElement>(`button[data-review-choice="${active?.dataset.reviewChoice}"]`)
+      ;(refocus ?? formatButton).focus()
+    }
   }
 
   function dismissFormat() {
@@ -653,7 +720,7 @@ export async function mountStudyMarkdownEditor(
       const to = $to.depth ? $to.after(1) : $to.pos
       const empty = $to.depth === 1 && $to.parent.type.name === 'paragraph' && !$to.parent.content.size
       const from = empty ? $to.before(1) : to
-      const block = state.schema.nodes.code_block.create({ language: 'mermaid' }, state.schema.text(code))
+      const block = mermaidBlock(state, code)
       const paragraph = state.schema.nodes.paragraph.create()
       const tr = closeHistory(state.tr).replaceWith(from, to, [block, paragraph])
       view.dispatch(tr.setSelection(TextSelection.create(tr.doc, from + block.nodeSize + 1)).scrollIntoView())
@@ -720,6 +787,8 @@ export async function mountStudyMarkdownEditor(
   visualTab.addEventListener('click', () => setMode(false), eventOptions)
   sourceTab.addEventListener('click', () => setMode(true), eventOptions)
   source.addEventListener('input', () => publish(source.value), eventOptions)
+  visual.addEventListener('compositionstart', () => modelReview.cancel(view), eventOptions)
+  visual.addEventListener('compositionend', () => modelReview.schedule(view), eventOptions)
   completion.addEventListener('change', () => view.dispatch(view.state.tr.setMeta(suggestionKey, null)), eventOptions)
   precedingButton.addEventListener('pointerdown', (event) => event.preventDefault(), eventOptions)
   precedingButton.addEventListener('click', () => {
@@ -794,12 +863,14 @@ export async function mountStudyMarkdownEditor(
       if (assistant === next) return
       assistant = next
       resetAssistantActions()
-      view.dispatch(view.state.tr.setMeta(suggestionKey, null))
+      modelReview.reset(view)
+      view.dispatch(view.state.tr.setMeta(suggestionKey, null).setMeta(precedingReviewKey, { type: 'clear-model' } satisfies PrecedingReviewUpdate))
       showAssistant()
     },
     focus,
     async destroy() {
       pending?.abort()
+      modelReview.cancel()
       events.abort()
       await crepe.destroy()
       root.replaceChildren()

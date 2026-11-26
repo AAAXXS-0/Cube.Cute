@@ -1,5 +1,6 @@
 import { httpMetrics, type ObserveHttp } from './diagnostics.ts'
 import { formulaForCue } from './math-symbols.ts'
+import { parseReviewSuggestions, type ReviewRequest, type ReviewSuggestion } from './review-types.ts'
 
 export interface CompletionRequest {
   prefix: string
@@ -12,12 +13,14 @@ export interface MarkdownAssistant {
   label: string
   source?: 'local' | 'model'
   complete(input: CompletionRequest, signal: AbortSignal, observe?: ObserveHttp): Promise<string | null>
+  review?(input: ReviewRequest, signal: AbortSignal, observe?: ObserveHttp): Promise<ReviewSuggestion[]>
   format(markdown: string, signal: AbortSignal, observe?: ObserveHttp): Promise<string>
   diagram(description: string, signal: AbortSignal, observe?: ObserveHttp): Promise<string | null>
 }
 
 export type AssistantRequest =
   | ({ action: 'complete' } & CompletionRequest)
+  | ({ action: 'review' } & ReviewRequest)
   | { action: 'format'; markdown: string }
   | { action: 'diagram'; description: string }
 
@@ -202,6 +205,7 @@ export function createHttpMarkdownAssistant(endpoint: string): MarkdownAssistant
     label: '模型辅助',
     source: 'model',
     complete: (input, signal, observe) => request({ action: 'complete', ...input }, signal, observe),
+    review: async (input, signal, observe) => parseReviewSuggestions(await request({ action: 'review', ...input }, signal, observe)),
     format: async (markdown, signal, observe) => (await request({ action: 'format', markdown }, signal, observe)) ?? markdown,
     diagram: (description, signal, observe) => request({ action: 'diagram', description }, signal, observe),
   }
