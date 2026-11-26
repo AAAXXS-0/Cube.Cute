@@ -5,16 +5,76 @@ export interface MathChoice {
   glyph: string
   keywords: string
   latex?: string
+  template?: {
+    fields: readonly { label: string; value: string }[]
+    latex(values: string[]): string
+  }
 }
 
 const templates: MathChoice[] = [
-  { label: '分数', glyph: 'a⁄b', keywords: '分式 frac fraction', latex: String.raw`\frac{a}{b}` },
-  { label: '不定积分', glyph: '∫', keywords: '原函数 indefinite integral', latex: String.raw`\int f(x)\,\mathrm{d}x` },
-  { label: '定积分', glyph: '∫', keywords: '积分 integral definite', latex: String.raw`\int_a^b f(x)\,\mathrm{d}x` },
-  { label: '根号', glyph: '√', keywords: '平方根 sqrt root', latex: String.raw`\sqrt{x}` },
+  {
+    label: '分数', glyph: 'a⁄b', keywords: '分式 frac fraction', latex: String.raw`\frac{a}{b}`,
+    template: {
+      fields: [{ label: '分子', value: 'a' }, { label: '分母', value: 'b' }],
+      latex: ([numerator, denominator]) => String.raw`\frac{${numerator}}{${denominator}}`,
+    },
+  },
+  {
+    label: '不定积分', glyph: '∫', keywords: '原函数 indefinite integral int', latex: String.raw`\int f(x)\,\mathrm{d}x`,
+    template: {
+      fields: [{ label: '被积函数', value: 'f(x)' }, { label: '积分变量', value: 'x' }],
+      latex: ([integrand, variable]) => String.raw`\int ${integrand}\,\mathrm{d}${variable}`,
+    },
+  },
+  {
+    label: '定积分', glyph: '∫', keywords: '积分 integral definite int', latex: String.raw`\int_a^b f(x)\,\mathrm{d}x`,
+    template: {
+      fields: [
+        { label: '下限', value: 'a' }, { label: '上限', value: 'b' },
+        { label: '被积函数', value: 'f(x)' }, { label: '积分变量', value: 'x' },
+      ],
+      latex: ([lower, upper, integrand, variable]) => String.raw`\int_{${lower}}^{${upper}} ${integrand}\,\mathrm{d}${variable}`,
+    },
+  },
+  {
+    label: '根号', glyph: '√', keywords: '平方根 sqrt root', latex: String.raw`\sqrt{x}`,
+    template: {
+      fields: [{ label: '根号内', value: 'x' }],
+      latex: ([radicand]) => String.raw`\sqrt{${radicand}}`,
+    },
+  },
   { label: '求和', glyph: '∑', keywords: '累加 summation sum sigma', latex: String.raw`\sum_{k=1}^n a_k` },
   { label: '极限', glyph: 'lim', keywords: 'limit', latex: String.raw`\lim_{x\to a} f(x)` },
   { label: '矩阵', glyph: '▦', keywords: 'matrix pmatrix', latex: String.raw`\begin{pmatrix}a&b\\c&d\end{pmatrix}` },
+  {
+    label: '下标', glyph: 'xₙ', keywords: '角标 下角标 sub subscript index', latex: 'x_{n}',
+    template: {
+      fields: [{ label: '底字', value: 'x' }, { label: '下标', value: 'n' }],
+      latex: ([base, subscript]) => `{${base}}_{${subscript}}`,
+    },
+  },
+  {
+    label: '上标', glyph: 'xⁿ', keywords: '角标 上角标 sup superscript power', latex: 'x^{n}',
+    template: {
+      fields: [{ label: '底字', value: 'x' }, { label: '上标', value: 'n' }],
+      latex: ([base, superscript]) => `{${base}}^{${superscript}}`,
+    },
+  },
+  {
+    label: '对数', glyph: 'log', keywords: '常用对数 log logarithm', latex: String.raw`\log_b x`,
+    template: {
+      fields: [{ label: '底数', value: 'b' }, { label: '真数', value: 'x' }],
+      latex: ([base, argument]) => String.raw`\log_{${base}} ${argument}`,
+    },
+  },
+]
+
+const operators: MathChoice[] = [
+  { label: '积分符', glyph: '∫', keywords: '积分 积分号 int integral', latex: String.raw`\int` },
+  { label: '拉普拉斯算子 ∇²', glyph: '∇²', keywords: '拉普拉斯 laplace laplacian nabla', latex: String.raw`\nabla^2` },
+  { label: '拉普拉斯算子 Δ', glyph: 'Δ', keywords: '拉普拉斯 laplace laplacian delta', latex: String.raw`\Delta` },
+  { label: '达朗贝尔算子', glyph: '□', keywords: '达朗贝尔 达朗伯尔 波算子 dalembert d-alembert box', latex: String.raw`\Box` },
+  { label: '自然对数符', glyph: 'ln', keywords: '对数 自然对数 ln logarithm', latex: String.raw`\ln` },
 ]
 
 const table = `
@@ -53,7 +113,7 @@ const symbols: MathChoice[] = table.trim().split('\n').map((row) => {
   const [glyph, label, keywords] = row.split('|').map((value) => value.trim())
   return { glyph, label, keywords }
 })
-const choices = [...templates, ...symbols]
+const choices = [...templates, ...operators, ...symbols]
 const limit = 8
 
 export function formulaForCue(prefix: string): string | undefined {
@@ -66,10 +126,10 @@ export function formulaForCue(prefix: string): string | undefined {
 }
 
 export function searchMathSymbols(query: string): MathChoice[] {
-  const term = query.trim().normalize('NFC').toLowerCase()
+  const term = query.trim().normalize('NFKC').replace(/^\\/u, '').toLowerCase()
   if (!term) return choices.slice(0, limit)
   return choices.map((choice) => {
-    const words = [choice.label.toLowerCase(), choice.glyph.toLowerCase(), ...choice.keywords.split(' ')]
+    const words = [choice.label, choice.glyph, ...choice.keywords.split(' ')].map((word) => word.normalize('NFKC').toLowerCase())
     const rank = words.includes(term) ? 0
       : words.some((word) => word.startsWith(term)) ? 1
       : words.some((word) => word.includes(term)) ? 2 : Infinity

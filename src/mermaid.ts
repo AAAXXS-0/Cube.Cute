@@ -1,9 +1,14 @@
+import type { Node } from '@milkdown/kit/prose/model'
 import { getCurrentWatcher, onWatcherCleanup } from 'vue'
 
 let mermaid: Promise<typeof import('mermaid').default> | undefined
 let renderId = 0
 // One watcher per Crepe code block. Keep the last successful SVG for that block.
 const lastGoodPreviews = new WeakMap<object, string>()
+
+export function isMermaidBlock(node: Node | null): boolean {
+  return node?.type.name === 'code_block' && String(node.attrs.language).toLowerCase() === 'mermaid'
+}
 
 function loadMermaid() {
   mermaid ??= import('mermaid').then(({ default: engine }) => {

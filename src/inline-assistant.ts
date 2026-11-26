@@ -50,6 +50,7 @@ export function earlierText(doc: Node, before: number): string {
 interface InlineAssistantOptions {
   assistant: () => MarkdownAssistant
   completionEnabled: () => boolean
+  mathMenuActive: (view: EditorView) => boolean
   openPrecedingReview: () => boolean
   isReviewTarget: (target: EventTarget | null) => boolean
   observeActivity?: ObserveActivity
@@ -63,6 +64,10 @@ export function inlineAssistant(options: InlineAssistantOptions) {
     let request: AbortController | undefined
     let composing = false
     let activeAssistant = options.assistant()
+
+    function enabled(view: EditorView) {
+      return options.completionEnabled() && !options.mathMenuActive(view)
+    }
 
     function cancel() {
       window.clearTimeout(timer)
@@ -95,13 +100,13 @@ export function inlineAssistant(options: InlineAssistantOptions) {
       cancel()
       const { doc, selection } = view.state
       const cursor = selection instanceof TextSelection ? selection.$cursor : null
-      if (!options.completionEnabled() || !cursor || cursor.parent.type.name !== 'paragraph') return
+      if (!enabled(view) || !cursor || cursor.parent.type.name !== 'paragraph') return
       const prefix = cursor.parent.textBetween(0, cursor.parentOffset, '\n', leafText)
       if (prefix.trim().length < 2 || diagramCue(prefix) !== null) return
       const suffix = cursor.parent.textBetween(cursor.parentOffset, cursor.parent.content.size, '\n', leafText).slice(0, 500)
       const isCurrent = () => !view.isDestroyed && !composing && !view.composing
         && (view.hasFocus() || options.isReviewTarget(view.dom.ownerDocument.activeElement))
-        && options.completionEnabled() && view.state.doc === doc && view.state.selection.eq(selection)
+        && enabled(view) && view.state.doc === doc && view.state.selection.eq(selection)
       const queuedAt = performance.now()
 
       timer = window.setTimeout(async () => {
@@ -192,7 +197,7 @@ export function inlineAssistant(options: InlineAssistantOptions) {
             return false
           },
           keydown(view, event) {
-            if (event.isComposing || event.keyCode === 229 || view.composing || composing) return false
+            if (event.isComposing || event.keyCode === 229 || view.composing || composing || options.mathMenuActive(view)) return false
             const suggestion = suggestionKey.getState(view.state)
             if (suggestion && event.key === 'Tab' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
               event.preventDefault()
@@ -210,7 +215,7 @@ export function inlineAssistant(options: InlineAssistantOptions) {
             if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.metaKey) return false
             if (event.altKey) {
               const reviewOpened = options.openPrecedingReview()
-              if (!reviewOpened && !options.completionEnabled()) return false
+              if (!reviewOpened && !enabled(view)) return false
               event.preventDefault()
               if (!reviewOpened) schedule(view, true)
               return true
@@ -238,7 +243,7 @@ export function inlineAssistant(options: InlineAssistantOptions) {
           }
           if (view.state.doc !== previous.doc && !suggestionKey.getState(view.state)) schedule(view)
           else if (view.state.doc !== previous.doc) cancel()
-          else if (!view.state.selection.eq(previous.selection) || !options.completionEnabled()) cancel()
+          else if (!view.state.selection.eq(previous.selection) || !enabled(view)) cancel()
         },
         destroy: cancel,
       }),

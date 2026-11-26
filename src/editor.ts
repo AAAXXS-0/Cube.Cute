@@ -24,8 +24,10 @@ import { createLocalMarkdownAssistant, fencedCode, type MarkdownAssistant } from
 import type { ObserveActivity } from './diagnostics.ts'
 import { showFormatDiff } from './format-review.ts'
 import { earlierText, inlineAssistant, suggestionKey } from './inline-assistant.ts'
+import { createMathCompletion, insertVisualMath } from './math-completion.ts'
 import { searchMathSymbols, type MathChoice } from './math-symbols.ts'
 import { mermaidCodePreview, validateFlowchart } from './mermaid.ts'
+import { mermaidFold } from './mermaid-fold.ts'
 import { createModelReview } from './model-review.ts'
 import {
   precedingReview, precedingReviewKey, precedingSuggestions, samePrecedingSuggestion, samePrecedingTarget,
@@ -66,7 +68,7 @@ const layout = `
       <header class="study-document-header">
         <span class="study-document-label">当前笔记</span>
         <div class="study-document-controls">
-          <button type="button" class="study-symbol-toggle" data-part="symbols" aria-expanded="false">数学符号</button>
+          <button type="button" class="study-symbol-toggle" data-part="symbols" aria-expanded="false" title="在正文输入 #M 搜索数学符号">数学符号</button>
           <div class="study-view-switch" role="group" aria-label="编辑模式">
             <button type="button" data-part="visual-tab" aria-pressed="true">可视编辑</button>
             <button type="button" data-part="source-tab" aria-pressed="false">Markdown</button>
@@ -204,6 +206,7 @@ export async function mountStudyMarkdownEditor(
   let displayedSuggestions: PrecedingSuggestion[] = []
   let reviewProgress: 'idle' | 'checking' | 'error' = 'idle'
   let applyingModelSuggestion = false
+  const mathCompletion = createMathCompletion(visual, () => !sourceMode)
 
   function isReviewTarget(target: EventTarget | null) {
     return !precedingPanel.hidden && target instanceof Node
@@ -212,7 +215,7 @@ export async function mountStudyMarkdownEditor(
 
   const modelReview = createModelReview({
     assistant: () => assistant,
-    enabled: () => !sourceMode,
+    enabled: (editorView) => !sourceMode && !mathCompletion.active(editorView),
     focused: (editorView) => editorView.hasFocus() || isReviewTarget(editorView.dom.ownerDocument.activeElement),
     onProgress(editorView, progress) {
       if (reviewProgress === progress) return
@@ -271,12 +274,13 @@ export async function mountStudyMarkdownEditor(
       attributes: { role: 'textbox', 'aria-multiline': 'true', 'aria-label': '可视笔记', spellcheck: 'false' },
     }))
     ctx.update(remarkStringifyOptionsCtx, (previous) => ({ ...previous, bullet: '-' as const, fence: '`' as const }))
-  }).use(precedingReview(refreshPreceding, (editorView) => {
+  }).use(mermaidFold).use(mathCompletion.plugin).use(precedingReview(refreshPreceding, (editorView) => {
     if (applyingModelSuggestion) modelReview.cancel(editorView)
     else modelReview.schedule(editorView)
   })).use(inlineAssistant({
     assistant: () => assistant,
     completionEnabled: () => completion.checked && !sourceMode,
+    mathMenuActive: mathCompletion.active,
     openPrecedingReview: () => openPreceding(true),
     isReviewTarget,
     observeActivity,
@@ -306,6 +310,7 @@ export async function mountStudyMarkdownEditor(
   }
 
   function setMarkdown(value: string, { resetHistory = false } = {}) {
+    mathCompletion.close()
     setSymbolPicker(false)
     closePreceding()
     if (resetHistory) {
@@ -332,6 +337,7 @@ export async function mountStudyMarkdownEditor(
       return
     }
     sourceMode = showSource
+    mathCompletion.close()
     modelReview.cancel(view)
     setSymbolPicker(false)
     closePreceding()
@@ -402,15 +408,7 @@ export async function mountStudyMarkdownEditor(
     const text = latex ? `$${latex}$` : glyph
     if (sourceMode) {
       source.setRangeText(text, source.selectionStart, source.selectionEnd, 'end')
-    } else {
-      const { state } = view
-      const { parent } = state.selection.$from
-      const tr = closeHistory(state.tr)
-      if (latex && parent.inlineContent && !parent.type.spec.code) {
-        tr.replaceSelectionWith(state.schema.nodes.math_inline.create({ value: latex }), false)
-      } else tr.insertText(text)
-      view.dispatch(tr.scrollIntoView())
-    }
+    } else insertVisualMath(view, { glyph, latex })
     publish(getMarkdown())
     setSymbolPicker(false)
     focus()

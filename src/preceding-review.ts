@@ -2,6 +2,7 @@ import { DOMSerializer, type Node, type Schema } from '@milkdown/kit/prose/model
 import { Plugin, PluginKey, type EditorState } from '@milkdown/kit/prose/state'
 import type { EditorView } from '@milkdown/kit/prose/view'
 import { $prose } from '@milkdown/kit/utils'
+import { isMermaidBlock } from './mermaid.ts'
 
 interface ReviewRange {
   from: number
@@ -110,10 +111,6 @@ export function samePrecedingSuggestion(a: PrecedingSuggestion, b: PrecedingSugg
 
 export function reviewLeafText(node: Node): string {
   return node.type.name === 'math_inline' ? `$${node.attrs.value}$` : '\uFFFC'
-}
-
-function isMermaidBlock(node: Node | null): boolean {
-  return node?.type.name === 'code_block' && String(node.attrs.language).toLowerCase() === 'mermaid'
 }
 
 export function canInsertReviewDiagram(doc: Node, to: number): boolean {

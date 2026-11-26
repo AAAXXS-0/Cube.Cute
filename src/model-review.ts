@@ -89,7 +89,7 @@ type ReviewProgress = 'idle' | 'checking' | 'error'
 
 interface ModelReviewOptions {
   assistant: () => MarkdownAssistant
-  enabled: () => boolean
+  enabled: (view: EditorView) => boolean
   focused: (view: EditorView) => boolean
   onProgress: (view: EditorView, progress: ReviewProgress) => void
   observeActivity?: ObserveActivity
@@ -114,7 +114,8 @@ export function createModelReview(options: ModelReviewOptions) {
 
   function schedule(view: EditorView, immediate = false) {
     const assistant = options.assistant()
-    if (!assistant.review || !options.enabled()) return
+    if (!assistant.review) return
+    if (!options.enabled(view)) { cancel(view); return }
     const { doc, selection } = view.state
     if (immediate && running?.doc === doc && running.cursor === selection.from) return
     cancel(view)
@@ -124,7 +125,7 @@ export function createModelReview(options: ModelReviewOptions) {
 
     const review = assistant.review.bind(assistant)
     timer = window.setTimeout(async () => {
-      if (view.isDestroyed || view.state.doc !== doc || !options.enabled()
+      if (view.isDestroyed || view.state.doc !== doc || !options.enabled(view)
         || options.assistant() !== assistant || view.composing || (!immediate && !options.focused(view))) return
       const blocks: ParagraphSnapshot[] = []
       for (const paragraph of paragraphs) {
@@ -138,7 +139,7 @@ export function createModelReview(options: ModelReviewOptions) {
       const controller = new AbortController()
       running = { controller, doc, cursor: selection.from }
       const current = () => !view.isDestroyed && !controller.signal.aborted
-        && view.state.doc === doc && options.enabled() && options.assistant() === assistant
+        && view.state.doc === doc && options.enabled(view) && options.assistant() === assistant
       options.onProgress(view, 'checking')
       const activity = options.observeActivity?.({
         action: 'review', source: assistant.source ?? 'host', waitMs: Math.round(performance.now() - queuedAt),
