@@ -1,41 +1,71 @@
 import { closeHistory } from '@milkdown/kit/prose/history'
-import { DOMSerializer, type Node as ProseNode } from '@milkdown/kit/prose/model'
-import { Plugin, TextSelection, type EditorState } from '@milkdown/kit/prose/state'
+import type { Node as ProseNode } from '@milkdown/kit/prose/model'
+import { NodeSelection, Plugin, TextSelection, type EditorState } from '@milkdown/kit/prose/state'
 import type { EditorView } from '@milkdown/kit/prose/view'
 import { $prose } from '@milkdown/kit/utils'
+import { createMathForm, type MathFormContent } from './math-form.ts'
+import { matrixGridLimit, parseMatrix } from './math-matrix.ts'
 import { searchMathSymbols, type MathChoice } from './math-symbols.ts'
 
-interface Range {
-  from: number
-  to: number
+interface Range { from: number; to: number }
+interface MathQuery extends Range { text: string; term: string }
+interface DocumentTarget { kind: 'document'; query: MathQuery }
+interface FieldTarget { kind: 'field'; query: MathQuery; field: HTMLInputElement }
+type MathTarget = DocumentTarget | FieldTarget
+
+interface MathLayer {
+  form: ReturnType<typeof createMathForm>
+  parent?: FieldTarget
 }
 
-interface MathQuery extends Range {
-  text: string
-  term: string
+interface MathSession {
+  doc: ProseNode
+  range: Range
+  layers: MathLayer[]
+  original?: ProseNode
+  trigger?: DocumentTarget
 }
 
 let nextMenuId = 0
 const queryTail = /[#＃][MmＭｍ][\\＼]?[\p{L}\p{N}_-]{0,36}$/u
 
+function findQuery(before: string, to: number): MathQuery | undefined {
+  const match = before.match(queryTail)
+  if (!match || /[#＃]/u.test(before[(match.index ?? 0) - 1] ?? '')) return
+  const text = match[0]
+  return { from: to - text.length, to, text, term: text.slice(2) }
+}
+
 function queryAtCursor(state: EditorState): MathQuery | undefined {
   const selection = state.selection
   const cursor = selection instanceof TextSelection ? selection.$cursor : null
   if (!cursor?.parent.inlineContent || cursor.parent.type.spec.code) return
-  const start = Math.max(0, cursor.parentOffset - 40)
-  const before = cursor.parent.textBetween(start, cursor.parentOffset, '', '\uFFFC')
-  const match = before.match(queryTail)
-  if (!match || /[#＃]/u.test(before[(match.index ?? 0) - 1] ?? '')) return
-  const text = match[0]
-  const from = cursor.pos - text.length
-  const to = cursor.pos
+  const before = cursor.parent.textBetween(Math.max(0, cursor.parentOffset - 40), cursor.parentOffset, '', '\uFFFC')
+  const query = findQuery(before, cursor.pos)
+  if (!query) return
   const { code, link } = state.schema.marks
-  if ((code && state.doc.rangeHasMark(from, to, code)) || (link && state.doc.rangeHasMark(from, to, link))) return
-  return { from, to, text, term: text.slice(2) }
+  if ((code && state.doc.rangeHasMark(query.from, query.to, code))
+    || (link && state.doc.rangeHasMark(query.from, query.to, link))) return
+  return query
 }
 
-function sameQuery(first?: MathQuery, second?: MathQuery): boolean {
-  return !!first && !!second && first.from === second.from && first.to === second.to && first.text === second.text
+function documentTarget(state: EditorState): DocumentTarget | undefined {
+  const query = queryAtCursor(state)
+  return query && { kind: 'document', query }
+}
+
+function fieldTarget(field: HTMLInputElement): FieldTarget | undefined {
+  const to = field.selectionEnd
+  if (to === null || to !== field.selectionStart) return
+  const query = findQuery(field.value.slice(Math.max(0, to - 40), to), to)
+  return query && { kind: 'field', query, field }
+}
+
+function sameTarget(first?: MathTarget, second?: MathTarget): boolean {
+  if (!first || !second || first.kind !== second.kind) return false
+  return first.query.from === second.query.from && first.query.to === second.query.to
+    && first.query.text === second.query.text
+    && (first.kind === 'document' || (second.kind === 'field' && first.field === second.field))
 }
 
 function composing(event: KeyboardEvent): boolean {
@@ -56,80 +86,85 @@ export function insertVisualMath(view: EditorView, { glyph, latex }: Pick<MathCh
 
 export function createMathCompletion(host: HTMLElement, enabled: () => boolean) {
   const doc = host.ownerDocument
-  const popup = doc.createElement('div')
+  const palette = doc.createElement('div')
+  const forms = doc.createElement('div')
   const listId = `study-math-options-${++nextMenuId}`
-  popup.className = 'study-math-popup'
-  popup.hidden = true
+  palette.className = 'study-math-popup study-math-palette'
+  forms.className = 'study-math-popup study-math-forms'
+  palette.hidden = forms.hidden = true
 
-  let activeView: EditorView | undefined
-  let query: MathQuery | undefined
-  let dismissed: MathQuery | undefined
+  let target: MathTarget | undefined
+  let dismissed: MathTarget | undefined
+  let owner: HTMLElement | undefined
   let choices: MathChoice[] = []
-  let index = 0
   let list: HTMLElement | undefined
-  let templateDoc: ProseNode | undefined
+  let index = 0
+  let session: MathSession | undefined
+  let fieldComposing = false
+
+  function closePalette() {
+    palette.hidden = true
+    palette.replaceChildren()
+    for (const name of ['aria-autocomplete', 'aria-activedescendant', 'aria-controls']) owner?.removeAttribute(name)
+    target = undefined
+    owner = undefined
+    list = undefined
+  }
 
   function close() {
-    popup.hidden = true
-    popup.replaceChildren()
-    activeView?.dom.removeAttribute('aria-autocomplete')
-    activeView?.dom.removeAttribute('aria-activedescendant')
-    activeView?.dom.removeAttribute('aria-controls')
-    query = undefined
-    list = undefined
-    templateDoc = undefined
+    closePalette()
+    session = undefined
+    fieldComposing = false
+    forms.hidden = true
+    forms.replaceChildren()
   }
 
-  function dismiss(view: EditorView) {
-    dismissed = query
-    close()
-    view.focus()
-  }
-
-  function place(view: EditorView) {
-    if (popup.hidden || !query || view.isDestroyed) return
-    const cursor = view.coordsAtPos(query.to)
+  function place(popup: HTMLElement, anchor: { left: number; top: number; bottom: number }) {
     const { clientWidth, clientHeight } = doc.documentElement
     const { width, height } = popup.getBoundingClientRect()
-    const left = Math.max(8, Math.min(cursor.left, clientWidth - width - 8))
-    const below = cursor.bottom + 5
-    const top = below + height <= clientHeight - 8 ? below : Math.max(8, cursor.top - height - 5)
+    const left = Math.max(8, Math.min(anchor.left, clientWidth - width - 8))
+    const below = anchor.bottom + 5
+    const top = below + height <= clientHeight - 8 ? below : Math.max(8, anchor.top - height - 5)
     popup.style.left = `${left}px`
     popup.style.top = `${top}px`
   }
 
-  function highlight(view: EditorView) {
+  function placePopups(view: EditorView) {
+    if (view.isDestroyed) return
+    if (session && !forms.hidden && session.doc === view.state.doc) place(forms, view.coordsAtPos(session.range.to))
+    if (target && !palette.hidden) {
+      place(palette, target.kind === 'field' ? target.field.getBoundingClientRect() : view.coordsAtPos(target.query.to))
+    }
+  }
+
+  function highlight() {
     if (!list) return
     for (const [number, item] of Array.from(list.children).entries()) {
       item.setAttribute('aria-selected', String(number === index))
     }
     const selected = list.children[index]
     if (!selected) return
-    view.dom.setAttribute('aria-activedescendant', selected.id)
+    owner?.setAttribute('aria-activedescendant', selected.id)
     const row = selected.getBoundingClientRect()
     const menu = list.getBoundingClientRect()
     if (row.bottom > menu.bottom) list.scrollTop += row.bottom - menu.bottom
     else if (row.top < menu.top) list.scrollTop -= menu.top - row.top
   }
 
-  function sync(view: EditorView) {
-    if (templateDoc === view.state.doc && sameQuery(query, queryAtCursor(view.state)) && enabled()) { place(view); return }
-    if (view.composing) return
-    const next = enabled() && view.hasFocus() ? queryAtCursor(view.state) : undefined
-    if (!next || sameQuery(dismissed, next)) { close(); return }
-    if (sameQuery(query, next) && !popup.hidden && list) { place(view); return }
-
-    query = next
+  function showPalette(view: EditorView, next?: MathTarget) {
+    if (!next || sameTarget(dismissed, next)) { closePalette(); return }
+    if (sameTarget(target, next)) { placePopups(view); return }
+    closePalette()
     dismissed = undefined
-    templateDoc = undefined
-    choices = searchMathSymbols(next.term)
+    target = next
+    choices = searchMathSymbols(next.query.term)
     index = 0
     list = doc.createElement('div')
     list.id = listId
     list.className = 'study-math-options'
     list.setAttribute('role', 'listbox')
     list.setAttribute('aria-label', '数学符号候选')
-    list.replaceChildren(...choices.map((choice, number) => {
+    for (const [number, choice] of choices.entries()) {
       const item = doc.createElement('button')
       item.type = 'button'
       item.tabIndex = -1
@@ -140,166 +175,248 @@ export function createMathCompletion(host: HTMLElement, enabled: () => boolean) 
       glyph.className = 'study-symbol-glyph'
       glyph.setAttribute('aria-hidden', 'true')
       glyph.textContent = choice.glyph
-      const label = doc.createElement('span')
-      label.textContent = choice.label
-      item.append(glyph, label)
-      return item
-    }))
+      item.append(glyph, choice.label)
+      list.append(item)
+    }
     const hint = doc.createElement('p')
-    hint.textContent = choices.length ? '↑ ↓ 选择 · Enter 确认 · Esc 关闭' : '没有匹配的数学符号。'
-    popup.replaceChildren(list, hint)
-    popup.hidden = false
-    view.dom.setAttribute('aria-controls', listId)
-    view.dom.setAttribute('aria-autocomplete', 'list')
-    view.dom.removeAttribute('aria-activedescendant')
-    place(view)
-    highlight(view)
+    hint.textContent = choices.length ? '↑ ↓ 或滚动浏览 · Enter 确认 · Esc 关闭' : '没有匹配的数学符号。'
+    palette.replaceChildren(list, hint)
+    palette.hidden = false
+    owner = next.kind === 'field' ? next.field : view.dom
+    owner.setAttribute('aria-controls', listId)
+    owner.setAttribute('aria-autocomplete', 'list')
+    placePopups(view)
+    highlight()
   }
 
-  function apply(view: EditorView, choice: Pick<MathChoice, 'glyph' | 'latex'>, anchor: MathQuery) {
-    if (!enabled() || !sameQuery(anchor, queryAtCursor(view.state))
-      || (templateDoc && templateDoc !== view.state.doc)) { dismiss(view); return }
+  function syncDocument(view: EditorView) {
+    if (session) {
+      if (session.doc === view.state.doc && enabled()) { placePopups(view); return }
+      close()
+    }
+    if (view.composing) return
+    showPalette(view, enabled() && view.hasFocus() ? documentTarget(view.state) : undefined)
+  }
+
+  function activeLayer() {
+    return session?.layers.at(-1)
+  }
+
+  function pushLayer(view: EditorView, label: string, content: MathFormContent, parent?: FieldTarget) {
+    if (!session) return
+    closePalette()
+    const previous = activeLayer()
+    const form = createMathForm(doc, view.state.schema, label, content, !!session.original && !parent)
+    const layer = { form, parent }
+    if (previous) previous.form.element.hidden = true
+    session.layers.push(layer)
+    forms.append(form.element)
+    forms.hidden = false
+    form.submit.addEventListener('click', () => submitLayer(view))
+    form.render()
+    placePopups(view)
+    form.focus()
+  }
+
+  function resumeField(view: EditorView, parent: FieldTarget, latex?: string) {
+    const { field, query } = parent
+    if (latex !== undefined) field.setRangeText(latex, query.from, query.to, 'end')
+    const caret = latex === undefined ? query.to : query.from + latex.length
+    field.focus()
+    field.setSelectionRange(caret, caret)
+    activeLayer()?.form.render()
+    showPalette(view, fieldTarget(field))
+    placePopups(view)
+  }
+
+  function cancelLayer(view: EditorView) {
+    const layer = activeLayer()
+    if (!session || !layer) return
+    dismissed = layer.parent ?? session.trigger
+    if (!layer.parent) {
+      close()
+      view.focus()
+      return
+    }
+    closePalette()
+    session.layers.pop()
+    layer.form.element.remove()
+    activeLayer()?.form.element.removeAttribute('hidden')
+    resumeField(view, layer.parent)
+  }
+
+  function submitLayer(view: EditorView) {
+    const layer = activeLayer()
+    if (!session || !layer || fieldComposing) return
+    if (session.doc !== view.state.doc || !enabled()) { close(); return }
+    const latex = layer.form.render()
+    if (!latex) { placePopups(view); return }
+    if (layer.parent) {
+      closePalette()
+      session.layers.pop()
+      layer.form.element.remove()
+      activeLayer()?.form.element.removeAttribute('hidden')
+      resumeField(view, layer.parent, latex)
+      return
+    }
+    const { range, original } = session
     close()
-    insertVisualMath(view, choice, anchor)
+    if (!original) insertVisualMath(view, { glyph: '', latex }, range)
+    else if (latex !== original.attrs.value) {
+      const tr = closeHistory(view.state.tr).setNodeAttribute(range.from, 'value', latex)
+      view.dispatch(tr)
+      view.dispatch(closeHistory(view.state.tr))
+    }
     view.focus()
   }
 
   function choose(view: EditorView, choice: MathChoice) {
-    if (!query || !sameQuery(query, queryAtCursor(view.state))) { dismiss(view); return }
-    const anchor = query
-    if (!choice.template) { apply(view, choice, anchor); return }
-    const template = choice.template
-
-    templateDoc = view.state.doc
-    list = undefined
-    view.dom.removeAttribute('aria-activedescendant')
-    view.dom.removeAttribute('aria-controls')
-    view.dom.removeAttribute('aria-autocomplete')
-    const form = doc.createElement('form')
-    form.className = 'study-math-template'
-    form.setAttribute('aria-label', choice.label)
-    const title = doc.createElement('strong')
-    title.textContent = choice.label
-    form.append(title)
-    const inputs = template.fields.map(({ label, value }) => {
-      const field = doc.createElement('label')
-      field.textContent = label
-      const input = doc.createElement('input')
-      input.type = 'text'
-      input.value = value
-      input.maxLength = 240
-      input.spellcheck = false
-      input.autocomplete = 'off'
-      input.addEventListener('focus', () => input.select())
-      field.append(input)
-      form.append(field)
-      return input
-    })
-    const preview = doc.createElement('div')
-    preview.className = 'study-math-template-preview'
-    const help = doc.createElement('p')
-    const submit = doc.createElement('button')
-    submit.type = 'button'
-    submit.textContent = '插入公式'
-    form.append(preview, help, submit)
-
-    function render(): string | undefined {
-      const values = inputs.map((input) => input.value.trim())
-      const latex = template.latex(values)
-      const { schema } = view.state
-      const formula = schema.nodes.math_inline.create({ value: latex })
-      preview.replaceChildren(DOMSerializer.fromSchema(schema).serializeNode(formula))
-      const valid = values.every(Boolean) && !preview.querySelector('.katex-error')
-      help.textContent = valid ? 'Tab 切换字段 · Enter 插入 · Esc 关闭' : '请填写各项，并检查公式输入。'
-      place(view)
-      return valid ? latex : undefined
+    const selected = target
+    if (!selected) return
+    const live = selected.kind === 'field' ? fieldTarget(selected.field) : documentTarget(view.state)
+    if (!sameTarget(selected, live)) { closePalette(); return }
+    if (!choice.template) {
+      closePalette()
+      if (selected.kind === 'field') resumeField(view, selected, choice.latex ?? choice.glyph)
+      else {
+        insertVisualMath(view, choice, selected.query)
+        view.focus()
+      }
+      return
     }
+    const content: MathFormContent = choice.template === 'matrix'
+      ? { matrix: parseMatrix(choice.latex ?? '') ?? { environment: 'pmatrix', cells: [['a', 'b'], ['c', 'd']] } }
+      : { fields: choice.template }
+    if (selected.kind === 'document') {
+      session = { doc: view.state.doc, range: selected.query, layers: [], trigger: selected }
+      pushLayer(view, choice.label, content)
+    } else pushLayer(view, choice.label, content, selected)
+  }
 
-    let fieldComposing = false
-    form.addEventListener('compositionstart', () => { fieldComposing = true })
-    form.addEventListener('compositionend', () => { fieldComposing = false; render() })
-    form.addEventListener('input', () => { if (!fieldComposing) render() })
-    function submitFormula() {
-      if (fieldComposing) return
-      const latex = render()
-      if (latex) apply(view, { glyph: choice.glyph, latex }, anchor)
-    }
-    submit.addEventListener('click', submitFormula)
-    form.addEventListener('submit', (event) => event.preventDefault())
-    form.addEventListener('keydown', (event) => {
-      if (composing(event) || fieldComposing || !['Escape', 'Enter'].includes(event.key)) return
+  function openExisting(view: EditorView, position: number, node: ProseNode) {
+    if (!enabled() || !view.editable) return false
+    close()
+    const range = { from: position, to: position + node.nodeSize }
+    const { doc } = view.state
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, range.to)))
+    session = { doc, range, layers: [], original: node }
+    const value: string = node.attrs.value
+    const matrix = parseMatrix(value)
+    if (matrix && matrix.cells.length <= matrixGridLimit && matrix.cells[0].length <= matrixGridLimit) {
+      pushLayer(view, '编辑矩阵', { matrix })
+    } else pushLayer(view, '编辑公式', { expression: value })
+    return true
+  }
+
+  function paletteKey(view: EditorView, event: KeyboardEvent): boolean {
+    if (!target || palette.hidden) return false
+    if (event.key === 'Escape') {
       event.preventDefault()
-      if (event.key === 'Escape') dismiss(view)
-      else submitFormula()
-    })
-    popup.replaceChildren(form)
-    render()
-    inputs[0]?.focus()
+      dismissed = target
+      closePalette()
+      return true
+    }
+    if (!choices.length) return false
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      index = (index + (event.key === 'ArrowDown' ? 1 : choices.length - 1)) % choices.length
+      highlight()
+      return true
+    }
+    if (event.key !== 'Enter') return false
+    event.preventDefault()
+    choose(view, choices[index])
+    return true
   }
 
   const plugin = $prose(() => new Plugin({
     props: {
+      handleClickOn(view, _pos, node, nodePos, event, direct) {
+        return direct && node.type.name === 'math_inline' && event.button === 0
+          && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && openExisting(view, nodePos, node)
+      },
       handleDOMEvents: {
-        focus(view) { sync(view); return false },
-        blur(_view, event) {
-          if (!(event.relatedTarget instanceof Node && popup.contains(event.relatedTarget))) close()
-          return false
-        },
+        focus(view) { syncDocument(view); return false },
+        blur() { if (!session) closePalette(); return false },
         compositionend(view) {
-          queueMicrotask(() => { if (!view.isDestroyed) sync(view) })
+          queueMicrotask(() => { if (!view.isDestroyed) syncDocument(view) })
           return false
         },
         keydown(view, event) {
-          if (!query || !list || popup.hidden || composing(event) || view.composing
-            || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            dismiss(view)
-            return true
-          }
-          if (!choices.length) return false
-          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-            event.preventDefault()
-            index = (index + (event.key === 'ArrowDown' ? 1 : choices.length - 1)) % choices.length
-            highlight(view)
-            return true
-          }
-          if (event.key !== 'Enter') return false
+          if (composing(event) || view.composing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false
+          if (paletteKey(view, event)) return true
+          const { selection } = view.state
+          if (event.key !== 'Enter' || !(selection instanceof NodeSelection) || selection.node.type.name !== 'math_inline') return false
+          if (!openExisting(view, selection.from, selection.node)) return false
           event.preventDefault()
-          choose(view, choices[index])
           return true
         },
       },
     },
     view(view) {
-      activeView = view
       const events = new AbortController()
       const options = { signal: events.signal }
-      popup.addEventListener('pointerdown', (event) => {
-        if (list && event.target instanceof Element && event.target.closest('[data-math-option]')) event.preventDefault()
+      function syncField(element: EventTarget | null) {
+        if (!fieldComposing && element instanceof HTMLInputElement && element.hasAttribute('data-math-field')) {
+          showPalette(view, fieldTarget(element))
+        } else closePalette()
+      }
+      function repaint(event: Event) {
+        if (fieldComposing) return
+        dismissed = undefined
+        activeLayer()?.form.render()
+        syncField(event.target)
+        placePopups(view)
+      }
+      palette.addEventListener('pointerdown', (event) => {
+        if (event.target instanceof Element && event.target.closest('[data-math-option]')) event.preventDefault()
       }, options)
-      popup.addEventListener('click', (event) => {
+      palette.addEventListener('click', (event) => {
         if (!(event.target instanceof Element)) return
         const button = event.target.closest<HTMLButtonElement>('[data-math-option]')
         const choice = button && choices[Number(button.dataset.mathOption)]
         if (choice) choose(view, choice)
       }, options)
-      popup.addEventListener('focusout', (event) => {
-        if (!(event.relatedTarget instanceof Node && popup.contains(event.relatedTarget))) close()
+      forms.addEventListener('focusout', (event) => {
+        const next = event.relatedTarget
+        if (next instanceof Node && (forms.contains(next) || palette.contains(next))) return
+        window.setTimeout(() => {
+          if (session && !forms.contains(doc.activeElement) && !palette.contains(doc.activeElement)) close()
+        }, 0)
       }, options)
-      window.addEventListener('resize', () => place(view), options)
-      window.addEventListener('scroll', () => place(view), { ...options, capture: true, passive: true })
-      host.append(popup)
+      forms.addEventListener('focusin', (event) => syncField(event.target), options)
+      forms.addEventListener('click', (event) => {
+        if (event.target instanceof HTMLInputElement) syncField(event.target)
+      }, options)
+      forms.addEventListener('input', repaint, options)
+      forms.addEventListener('change', repaint, options)
+      forms.addEventListener('compositionstart', () => { fieldComposing = true; closePalette() }, options)
+      forms.addEventListener('compositionend', (event) => { fieldComposing = false; repaint(event) }, options)
+      forms.addEventListener('keyup', (event) => {
+        if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) syncField(event.target)
+      }, options)
+      forms.addEventListener('keydown', (event) => {
+        if (fieldComposing || composing(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+        if (paletteKey(view, event)) return
+        if (event.key === 'Escape') { event.preventDefault(); cancelLayer(view) }
+        else if (event.key === 'Enter' && !(event.target instanceof HTMLSelectElement) && !target) {
+          event.preventDefault()
+          submitLayer(view)
+        }
+      }, options)
+      window.addEventListener('resize', () => placePopups(view), options)
+      window.addEventListener('scroll', () => placePopups(view), { ...options, capture: true, passive: true })
+      host.append(forms, palette)
       return {
         update(editorView, previous) {
           if (editorView.state.doc !== previous.doc) dismissed = undefined
-          sync(editorView)
+          syncDocument(editorView)
         },
         destroy() {
           events.abort()
           close()
-          popup.remove()
-          activeView = undefined
+          forms.remove()
+          palette.remove()
           dismissed = undefined
         },
       }
@@ -308,9 +425,9 @@ export function createMathCompletion(host: HTMLElement, enabled: () => boolean) 
 
   function active(view: EditorView): boolean {
     if (!enabled()) return false
-    if (templateDoc && templateDoc === view.state.doc) return true
-    const next = view.hasFocus() ? queryAtCursor(view.state) : undefined
-    return !!next && !sameQuery(dismissed, next)
+    if (session?.doc === view.state.doc) return true
+    const trigger = view.hasFocus() ? documentTarget(view.state) : undefined
+    return !!trigger && !sameTarget(dismissed, trigger)
   }
 
   return { plugin, active, close }

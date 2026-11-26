@@ -76,8 +76,11 @@ async function prepareSuggestion(doc: Node, block: ParagraphSnapshot, suggestion
       if (latex === previous || !canRenderInlineLatex(doc.type.schema, latex)) return
       return { ...base, kind: 'latex', from: first.pos, to: first.pos + first.node.nodeSize, text: previous, latex }
     }
-    if (first !== last || !first.node.isText || !canRenderInlineLatex(doc.type.schema, latex)) return
-    const item = { ...base, kind: 'formula' as const, from: first.pos + start - first.offset, to: first.pos + end - first.offset, latex }
+    if ((!first.node.isText && start !== first.offset) || (!last.node.isText && end !== last.end)
+      || !canRenderInlineLatex(doc.type.schema, latex)) return
+    const from = first.node.isText ? first.pos + start - first.offset : first.pos
+    const to = last.node.isText ? last.pos + end - last.offset : last.pos + last.node.nodeSize
+    const item: PrecedingSuggestion = { ...base, kind: first === last ? 'formula' : 'equation', from, to, latex }
     return matchesPrecedingSource(doc, item) ? item : undefined
   }
   if (!first.node.isText || !last.node.isText) return
@@ -156,6 +159,7 @@ export function createModelReview(options: ModelReviewOptions) {
         }
         if (!current()) {
           activity?.finish('cancelled')
+          if (!view.isDestroyed && running?.controller === controller) options.onProgress(view, 'idle')
           return
         }
         for (const block of targets) reviewed.set(block.node, block.through)
@@ -169,6 +173,7 @@ export function createModelReview(options: ModelReviewOptions) {
         const active = current()
         activity?.finish(active ? 'error' : 'cancelled')
         if (active) options.onProgress(view, 'error')
+        else if (!view.isDestroyed && running?.controller === controller) options.onProgress(view, 'idle')
       } finally {
         if (running?.controller === controller) running = undefined
       }

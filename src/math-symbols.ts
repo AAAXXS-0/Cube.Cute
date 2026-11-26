@@ -1,14 +1,21 @@
 // The symbol table and keyword ranking are adapted from Baram v0.8.0 (Apache-2.0).
 // Modified for Chinese search and combined with the editor's LaTeX templates.
+export interface MathFields {
+  fields: readonly { label: string; value: string }[]
+  latex(values: string[]): string
+}
+
 export interface MathChoice {
   label: string
   glyph: string
   keywords: string
   latex?: string
-  template?: {
-    fields: readonly { label: string; value: string }[]
-    latex(values: string[]): string
-  }
+  template?: MathFields | 'matrix'
+}
+
+function differential(value: string): string {
+  const object = /^(?:\p{L}|\\[a-z]+)$/iu.test(value) ? value : `(${value})`
+  return String.raw`\mathrm{d}${object}`
 }
 
 const templates: MathChoice[] = [
@@ -22,8 +29,8 @@ const templates: MathChoice[] = [
   {
     label: '不定积分', glyph: '∫', keywords: '原函数 indefinite integral int', latex: String.raw`\int f(x)\,\mathrm{d}x`,
     template: {
-      fields: [{ label: '被积函数', value: 'f(x)' }, { label: '积分变量', value: 'x' }],
-      latex: ([integrand, variable]) => String.raw`\int ${integrand}\,\mathrm{d}${variable}`,
+      fields: [{ label: '被积函数', value: 'f(x)' }, { label: '微分对象', value: 'x' }],
+      latex: ([integrand, variable]) => String.raw`\int ${integrand}\,${differential(variable)}`,
     },
   },
   {
@@ -31,9 +38,9 @@ const templates: MathChoice[] = [
     template: {
       fields: [
         { label: '下限', value: 'a' }, { label: '上限', value: 'b' },
-        { label: '被积函数', value: 'f(x)' }, { label: '积分变量', value: 'x' },
+        { label: '被积函数', value: 'f(x)' }, { label: '微分对象', value: 'x' },
       ],
-      latex: ([lower, upper, integrand, variable]) => String.raw`\int_{${lower}}^{${upper}} ${integrand}\,\mathrm{d}${variable}`,
+      latex: ([lower, upper, integrand, variable]) => String.raw`\int_{${lower}}^{${upper}} ${integrand}\,${differential(variable)}`,
     },
   },
   {
@@ -43,9 +50,24 @@ const templates: MathChoice[] = [
       latex: ([radicand]) => String.raw`\sqrt{${radicand}}`,
     },
   },
-  { label: '求和', glyph: '∑', keywords: '累加 summation sum sigma', latex: String.raw`\sum_{k=1}^n a_k` },
-  { label: '极限', glyph: 'lim', keywords: 'limit', latex: String.raw`\lim_{x\to a} f(x)` },
-  { label: '矩阵', glyph: '▦', keywords: 'matrix pmatrix', latex: String.raw`\begin{pmatrix}a&b\\c&d\end{pmatrix}` },
+  {
+    label: '求和', glyph: '∑', keywords: '累加 summation sum sigma', latex: String.raw`\sum_{k=1}^n a_k`,
+    template: {
+      fields: [
+        { label: '下标变量', value: 'k' }, { label: '起始值', value: '1' },
+        { label: '上限', value: 'n' }, { label: '通项', value: 'a_k' },
+      ],
+      latex: ([variable, start, end, term]) => String.raw`\sum_{${variable}=${start}}^{${end}} ${term}`,
+    },
+  },
+  {
+    label: '极限', glyph: 'lim', keywords: 'lim limit', latex: String.raw`\lim_{x\to a} f(x)`,
+    template: {
+      fields: [{ label: '变量', value: 'x' }, { label: '趋近值', value: 'a' }, { label: '表达式', value: 'f(x)' }],
+      latex: ([variable, to, expression]) => String.raw`\lim_{${variable}\to ${to}} ${expression}`,
+    },
+  },
+  { label: '矩阵', glyph: '▦', keywords: 'matrix pmatrix', latex: String.raw`\begin{pmatrix}a&b\\c&d\end{pmatrix}`, template: 'matrix' },
   {
     label: '下标', glyph: 'xₙ', keywords: '角标 下角标 sub subscript index', latex: 'x_{n}',
     template: {
@@ -114,7 +136,6 @@ const symbols: MathChoice[] = table.trim().split('\n').map((row) => {
   return { glyph, label, keywords }
 })
 const choices = [...templates, ...operators, ...symbols]
-const limit = 8
 
 export function formulaForCue(prefix: string): string | undefined {
   if (!/[：:]$/u.test(prefix)) return
@@ -127,7 +148,7 @@ export function formulaForCue(prefix: string): string | undefined {
 
 export function searchMathSymbols(query: string): MathChoice[] {
   const term = query.trim().normalize('NFKC').replace(/^\\/u, '').toLowerCase()
-  if (!term) return choices.slice(0, limit)
+  if (!term) return choices.slice()
   return choices.map((choice) => {
     const words = [choice.label, choice.glyph, ...choice.keywords.split(' ')].map((word) => word.normalize('NFKC').toLowerCase())
     const rank = words.includes(term) ? 0
@@ -136,6 +157,5 @@ export function searchMathSymbols(query: string): MathChoice[] {
     return { choice, rank }
   }).filter(({ rank }) => Number.isFinite(rank))
     .sort((a, b) => a.rank - b.rank)
-    .slice(0, limit)
     .map(({ choice }) => choice)
 }

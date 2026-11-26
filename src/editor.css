@@ -125,6 +125,8 @@
   box-shadow: 0 8px 24px #28214126;
 }
 .study-math-options { display: grid; gap: 2px; max-height: 248px; overflow: auto; }
+.study-math-palette { z-index: 31; }
+.study-math-forms { width: min(370px, calc(100vw - 16px)); }
 .study-math-options button {
   display: flex;
   align-items: center;
@@ -143,6 +145,17 @@
 .study-math-popup p { margin: 4px 6px; color: var(--study-muted); font-size: 11px; }
 .study-math-template { display: grid; gap: 7px; padding: 6px; }
 .study-math-template label { display: grid; grid-template-columns: 70px minmax(0, 1fr); align-items: center; gap: 7px; font-size: 12px; }
+.study-math-fields { display: grid; gap: 7px; min-width: 0; }
+.study-math-matrix-controls { display: flex; gap: 12px; }
+.study-math-matrix-controls label { grid-template-columns: auto auto; }
+.study-math-matrix-controls select { border: 1px solid var(--study-line); border-radius: 4px; background: #faf9fd; }
+.study-math-matrix-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--study-matrix-columns), minmax(48px, 1fr));
+  gap: 5px;
+  overflow-x: auto;
+  padding: 3px;
+}
 .study-math-template input {
   min-width: 0;
   width: 100%;

@@ -529,7 +529,7 @@ export async function mountStudyMarkdownEditor(
       const line = document.createElement('div')
       line.className = 'study-preceding-comparison'
       const isLatexRepair = item.kind === 'latex'
-      if (isLatexRepair || item.kind === 'diagram' || item.text.length > 28) line.classList.add('study-preceding-stacked')
+      if (isLatexRepair || item.kind === 'equation' || item.kind === 'diagram' || item.text.length > 28) line.classList.add('study-preceding-stacked')
       const original = document.createElement('code')
       original.textContent = item.text
       const arrow = document.createElement('span')
@@ -558,7 +558,8 @@ export async function mountStudyMarkdownEditor(
         button.dataset.reviewChoice = accept ? 'accept' : 'ignore'
         button.className = accept ? 'study-primary-button' : 'study-plain-button'
         button.textContent = label
-        const action = isLatexRepair ? '公式修复' : item.kind === 'emphasis' ? '重点强调' : item.kind === 'diagram' ? '流程图' : item.text
+        const action = isLatexRepair ? '公式修复' : item.kind === 'equation' ? '合并公式'
+          : item.kind === 'emphasis' ? '重点强调' : item.kind === 'diagram' ? '流程图' : item.text
         button.setAttribute('aria-label', `${label} ${action}`)
         button.addEventListener('click', () => resolvePrecedingSuggestion(item, index, accept))
         actions.append(button)

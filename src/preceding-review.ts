@@ -1,4 +1,4 @@
-import { DOMSerializer, type Node, type Schema } from '@milkdown/kit/prose/model'
+import { DOMSerializer, Mark, type Node, type Schema } from '@milkdown/kit/prose/model'
 import { Plugin, PluginKey, type EditorState } from '@milkdown/kit/prose/state'
 import type { EditorView } from '@milkdown/kit/prose/view'
 import { $prose } from '@milkdown/kit/utils'
@@ -16,7 +16,7 @@ interface SuggestionTarget extends ReviewRange {
   source?: 'model'
 }
 
-export type FormulaSuggestion = SuggestionTarget & { kind: 'formula' | 'latex'; latex: string }
+export type FormulaSuggestion = SuggestionTarget & { kind: 'formula' | 'latex' | 'equation'; latex: string }
 export type PrecedingSuggestion = FormulaSuggestion
   | (SuggestionTarget & { kind: 'emphasis' })
   | (SuggestionTarget & { kind: 'diagram'; anchor: string; code: string; svg: string })
@@ -133,14 +133,20 @@ export function matchesPrecedingSource(doc: Node, item: PrecedingSuggestion): bo
   }
   const from = doc.resolve(item.from)
   const to = doc.resolve(item.to)
+  const equation = item.kind === 'equation'
   if (!from.sameParent(to) || from.parent.type.name !== 'paragraph'
-    || doc.textBetween(item.from, item.to, '', '\uFFFC') !== item.text) return false
+    || doc.textBetween(item.from, item.to, '', equation ? reviewLeafText : '\uFFFC') !== item.text) return false
   if (item.kind === 'emphasis' && doc.rangeHasMark(item.from, item.to, doc.type.schema.marks.strong)) return false
+  const originalMarks = from.nodeAfter?.marks ?? []
   let valid = true
+  let hasMath = false
   from.parent.nodesBetween(from.parentOffset, to.parentOffset, (node) => {
-    if (!node.isText || node.marks.some((mark) => mark.type.spec.code || mark.type.name === 'link')) valid = false
+    const math = node.type.name === 'math_inline'
+    if (math) hasMath = true
+    if ((!node.isText && !(math && equation)) || node.marks.some((mark) => mark.type.spec.code || mark.type.name === 'link')
+      || (equation && !Mark.sameSet(originalMarks, node.marks))) valid = false
   })
-  return valid
+  return valid && (!equation || hasMath)
 }
 
 export interface ReviewParagraph {
