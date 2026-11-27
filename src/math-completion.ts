@@ -116,8 +116,9 @@ export function createMathCompletion(host: HTMLElement, enabled: () => boolean) 
   }
 
   function dismissPalette() {
-    dismissed = target
+    const current = target
     closePalette()
+    dismissed = current?.kind === 'field' && activeLayer()?.form.finishSearch(current.field) ? undefined : current
   }
 
   function close() {
@@ -217,7 +218,12 @@ export function createMathCompletion(host: HTMLElement, enabled: () => boolean) 
     if (!session) return
     closePalette()
     const previous = activeLayer()
-    const form = createMathForm(doc, view.state.schema, label, content, { editing: !!session.original && !parent, nested: !!parent })
+    const editing = !!session.original && !parent
+    const form = createMathForm(doc, view.state.schema, label, content, {
+      editing,
+      nested: !!parent,
+      original: editing ? session.original?.attrs.value : undefined,
+    })
     const layer = { form, parent }
     if (previous) previous.form.element.hidden = true
     session.layers.push(layer)
@@ -236,6 +242,11 @@ export function createMathCompletion(host: HTMLElement, enabled: () => boolean) 
 
   function resumeField(view: EditorView, parent: FieldTarget, latex?: string) {
     const { field, query } = parent
+    if (activeLayer()?.form.finishSearch(field, latex)) {
+      dismissed = undefined
+      placePopups(view)
+      return
+    }
     if (latex !== undefined) field.setRangeText(latex, query.from, query.to, 'end')
     const caret = latex === undefined ? query.to : query.from + latex.length
     field.focus()
@@ -415,8 +426,12 @@ export function createMathCompletion(host: HTMLElement, enabled: () => boolean) 
       forms.addEventListener('keydown', (event) => {
         if (fieldComposing || composing(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
         if (paletteKey(view, event)) return
-        if (event.key === 'Escape') { event.preventDefault(); cancelLayer(view) }
-        else if (event.key === 'Enter' && event.target instanceof HTMLInputElement && !target) {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          if (!(event.target instanceof HTMLInputElement && activeLayer()?.form.finishSearch(event.target))) cancelLayer(view)
+          else placePopups(view)
+        } else if (event.key === 'Enter' && event.target instanceof HTMLInputElement && !target
+          && !event.target.hasAttribute('data-math-lookup')) {
           event.preventDefault()
           submitLayer(view)
         }

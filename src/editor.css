@@ -159,6 +159,38 @@
 .study-math-options .study-symbol-glyph { width: 28px; }
 .study-math-popup p { margin: 4px 6px; color: var(--study-muted); font-size: 11px; }
 .study-math-template { display: grid; gap: 7px; padding: 6px; }
+.study-math-modes { display: flex; gap: 4px; }
+.study-math-modes button, .study-math-find {
+  padding: 4px 8px;
+  border: 1px solid var(--study-line);
+  border-radius: 5px;
+  background: white;
+  color: var(--study-muted);
+  font-size: 12px;
+}
+.study-math-modes button[aria-pressed="true"], .study-math-modes button:hover, .study-math-find:hover {
+  border-color: var(--study-accent-light);
+  background: var(--study-accent-light);
+  color: var(--study-accent);
+}
+.study-math-modes button:disabled { cursor: default; }
+.study-math-visual { display: grid; gap: 6px; min-width: 0; }
+.study-math-visual > div { min-width: 0; }
+.study-math-find { justify-self: start; }
+.study-math-live {
+  display: block;
+  width: 100%;
+  min-height: 52px;
+  border: 1px solid var(--study-line);
+  border-radius: 6px;
+  padding: 5px 7px;
+  background: #faf9fd;
+  color: var(--study-text);
+  font-size: 22px;
+  --caret-color: var(--study-accent);
+  --selection-background-color: var(--study-accent-light);
+}
+.study-math-live:focus-within { outline: 2px solid #7669bd; outline-offset: 2px; }
 .study-math-template label { display: grid; grid-template-columns: 70px minmax(0, 1fr); align-items: center; gap: 7px; font-size: 12px; }
 .study-math-fields { display: grid; gap: 7px; min-width: 0; }
 .study-math-matrix-controls { display: flex; gap: 12px; }

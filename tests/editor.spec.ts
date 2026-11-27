@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { expect, test, type Page } from '@playwright/test'
+import type { MathfieldElement } from 'mathlive'
 import type { ReviewBlock, ReviewSuggestion } from '../src/review-types.ts'
 
 const visualTab = (page: Page) => page.getByRole('button', { name: '可视编辑', exact: true })
@@ -616,6 +617,7 @@ test('resizes a matrix, preserves drafted cells and reopens its grid', async ({ 
   await expect(formula).toHaveCount(1)
   await formula.click()
   const reopened = page.getByRole('form', { name: '编辑矩阵' })
+  await reopened.getByRole('button', { name: '矩阵网格' }).click()
   await expect(reopened.getByLabel('行数')).toHaveValue('3')
   await expect(reopened.getByLabel('第 3 行第 2 列')).toHaveValue('6')
   await reopened.getByLabel('第 1 行第 1 列').fill('#M无穷')
@@ -633,6 +635,7 @@ test('keeps a formula draft after clicking outside and restores the last saved f
   const formula = visual(page).locator('[data-type="math_inline"]')
   await formula.click()
   const dialog = page.getByRole('dialog', { name: '数学公式编辑' })
+  await dialog.getByRole('button', { name: '表达式', exact: true }).click()
   const expression = dialog.getByLabel('表达式')
   const draft = String.raw`\frac{x^2+1}{y_{n+1}}`
   await expression.fill(draft)
@@ -646,6 +649,7 @@ test('keeps a formula draft after clicking outside and restores the last saved f
   await expect(formula).toHaveAttribute('data-value', draft + '+10')
 
   await formula.click()
+  await dialog.getByRole('button', { name: '表达式', exact: true }).click()
   await expression.fill('a')
   await dialog.getByRole('button', { name: '取消', exact: true }).press('Enter')
   await expect(dialog).toBeHidden()
@@ -658,7 +662,9 @@ test('adds a fraction to an existing formula from the keyboard and saves one exp
   await visual(page).press('Control+End')
   await page.keyboard.press('ArrowLeft')
   await page.keyboard.press('Enter')
-  const expression = page.getByRole('form', { name: '编辑公式' }).getByLabel('表达式')
+  const form = page.getByRole('form', { name: '编辑公式' })
+  await form.getByRole('button', { name: '表达式', exact: true }).click()
+  const expression = form.getByLabel('表达式')
   await expect(expression).toBeFocused()
   await page.keyboard.insertText('+#M分数')
   await page.keyboard.press('Enter')
@@ -671,6 +677,66 @@ test('adds a fraction to an existing formula from the keyboard and saves one exp
   await page.keyboard.press('Enter')
   await sourceTab(page).click()
   expect(await source(page).inputValue()).toContain(String.raw`算式 $\nabla^2+\frac{1}{x}=10$`)
+})
+
+test('visually edits a matrix inside an exponent and shares the draft with the expression editor', async ({ page }) => {
+  const original = String.raw`x^{\begin{pmatrix}x^2&x\\x^3&1\end{pmatrix}}`
+  await openDraft(page, `算式 $${original}$`)
+  await visualTab(page).click()
+  const formula = visual(page).locator('[data-type="math_inline"]')
+  await formula.click()
+  const form = page.getByRole('form', { name: '编辑公式' })
+  const editor = form.locator('math-field')
+  await expect(editor).toBeFocused()
+  const cell = editor.locator('.ML__mtable [data-atom-id]').filter({ hasText: /^1$/ }).last()
+  const bounds = (await cell.boundingBox())!
+  await cell.click({ position: { x: bounds.width - 1, y: bounds.height / 2 } })
+  await page.keyboard.press('Backspace')
+  await page.keyboard.type('2')
+  const latex = await editor.evaluate((element: MathfieldElement) => element.getValue())
+  expect(latex.replace(/\s/g, '')).toMatch(/\\\\x\^\{?3\}?&2\\end\{pmatrix\}/)
+
+  await form.getByRole('button', { name: '表达式', exact: true }).click()
+  const expression = form.getByLabel('表达式')
+  await expect(expression).toHaveValue(latex)
+  const updated = latex.replace(/(&\s*)2/, (_match, separator: string) => separator + '5')
+  await expression.fill(updated)
+  await form.getByRole('button', { name: '可视', exact: true }).click()
+  await expect(editor).toBeFocused()
+  await expect(editor.locator('.ML__mtable [data-atom-id]').filter({ hasText: /^5$/ }).last()).toBeVisible()
+  await form.getByRole('button', { name: '保存公式' }).click()
+  await expect(formula).toHaveAttribute('data-value', updated)
+})
+
+test('uses Tab to move through filled visual matrix cells and inserts a #M template at that caret', async ({ page }) => {
+  const original = String.raw`\begin{pmatrix}1&2\\3&4\end{pmatrix}`
+  await openDraft(page, `算式 $${original}$`)
+  await visualTab(page).click()
+  const formula = visual(page).locator('[data-type="math_inline"]')
+  await formula.click()
+  const form = page.getByRole('form', { name: '编辑矩阵' })
+  const editor = form.locator('math-field')
+  await expect(editor).toBeFocused()
+  await editor.locator('.ML__mtable [data-atom-id]').filter({ hasText: /^1$/ }).last().click()
+  await page.keyboard.press('Tab')
+  await page.keyboard.type('#M')
+  const lookup = form.getByLabel('公式符号搜索')
+  await expect(lookup).toBeFocused()
+  await page.keyboard.insertText('分数')
+  await page.keyboard.press('Escape')
+  await expect(editor).toBeFocused()
+  await page.keyboard.type('#M')
+  await page.keyboard.insertText('分数')
+  await page.keyboard.press('Enter')
+  const fraction = page.getByRole('form', { name: '分数' })
+  await fraction.getByLabel('分子').fill('5')
+  await fraction.getByLabel('分母').fill('6')
+  await page.keyboard.press('Enter')
+  await expect(editor).toBeFocused()
+  const latex = await editor.evaluate((element: MathfieldElement) => element.getValue())
+  expect(latex.replace(/\s/g, '')).toMatch(/1&2\\frac(?:5|\{5\})(?:6|\{6\})\\\\3&4/)
+  await form.getByRole('button', { name: '保存公式' }).click()
+  await expect(formula).toHaveAttribute('data-value', latex)
 })
 
 test('merges an equation split across formula markup and prose and round trips Markdown', async ({ page }) => {

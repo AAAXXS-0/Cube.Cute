@@ -28,6 +28,7 @@ npm start
 - **模型检查**　启用模型后，暂时停笔会触发独立的上文检查，模型可建议公式排版或修复、加粗重点、段后插入流程图。点击「前序文本检查」可检查光标附近的段落。开发诊断提供「前序文本检查」筛选项。
 - **数学公式**　点编辑区右上角「数学符号」，搜索「无穷」「分数」或「矩阵」可插入符号或公式模板。在可视编辑里，输入「分数：」「积分：」「根号：」「求和：」「极限：」或「矩阵：」后也能按 `Tab` 采纳。行内公式写作 `$...$`，独立公式用两行 `$$` 包住 LaTeX。接入模型后，行内补全也能把模型返回的 `$...$` 渲染成公式。[KaTeX 支持的函数和符号](https://katex.org/docs/supported)
 - **键盘找数学符号**　在可视编辑直接输 `#M`，可以翻完整列表，也可以接着输「积分」「角标」或 `sqrt` 筛选。`↑` `↓` 选择，`Enter` 确认。模板字段和矩阵单元格内可以再次输入 `#M`，`Tab` 换字段，`Enter` 确认当前层，`Esc` 返回上一层。点击已有行内公式，或选中后按 `Enter`，可再次编辑。打开公式卡片后，外部点击会保留草稿，卡片内可保存或明确取消。
+- **在公式上编辑**　打开已有行内公式后，可直接在算式中定位修改。切到「表达式」可以继续编辑同一份 LaTeX。可视公式也能用 `#M` 插入符号或模板，矩阵支持用 `Tab` 换格。
 - **段落排版**　试写「标题：实验记录」「1）读取输入」和 `print("完成")`。打开「前序文本检查」，点击「整理标题、列表和代码块」，查看高亮的增删后再应用。选中文字时，整理范围是选区所在的完整 Markdown 块。光标未选中文字时整理整篇笔记。
 - **流程图**　写下「先读取题目，再比较结果，最后提交。」另起一段输入「以下是流程图例：」并回车。也可以选中文字后点击「生成流程图」，或在面板填写流程。图以 `mermaid` 围栏插入。按图块标题可展开或收起，点「查看代码」可以编辑。代码暂时出错时，预览会淡显该块上一张有效图。
 
@@ -91,3 +92,5 @@ npm run preview
 当前演示复用 Milkdown Crepe 的编辑、公式和代码块，Mermaid 负责图表，Prettier 负责格式规范化。[Milkdown Crepe](https://milkdown.dev/docs/api/crepe) · [Mermaid](https://mermaid.js.org/config/usage) · [Prettier](https://prettier.io/docs/browser)
 
 补全上下文、差异分组及数学符号搜索改编自 [Baram v0.8.0](https://github.com/sayinel/baram/tree/v0.8.0)，按 [Apache-2.0](public/licenses/Baram-LICENSE.txt) 使用。[Baram 署名](public/licenses/Baram-NOTICE.txt) · [fast-diff 许可证](public/licenses/fast-diff-LICENSE.txt)
+
+可视公式输入使用 MathLive 0.111.4。[MathLive 许可证](public/licenses/MathLive-LICENSE.txt)
