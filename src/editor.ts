@@ -21,8 +21,11 @@ import { Selection, TextSelection, type EditorState } from '@milkdown/kit/prose/
 import type { EditorView } from '@milkdown/kit/prose/view'
 import { callCommand, replaceAll } from '@milkdown/kit/utils'
 import './editor.css'
-import { createLocalMarkdownAssistant, fencedCode, type MarkdownAssistant } from './assistant.ts'
+import { createLocalMarkdownAssistant, fencedCode, formatMarkdown, type MarkdownAssistant } from './assistant.ts'
 import type { ObserveActivity } from './diagnostics.ts'
+import {
+  documentFormatBlockLimit, documentFormatLimit, isDocumentFormatRequest, keepsMarkdownContent, prepareDocumentFormat,
+} from './document-format.ts'
 import { showFormatDiff } from './format-review.ts'
 import { earlierText, inlineAssistant, suggestionKey } from './inline-assistant.ts'
 import { createMathCompletion, insertVisualMath } from './math-completion.ts'
@@ -30,7 +33,7 @@ import { searchMathSymbols, type MathChoice } from './math-symbols.ts'
 import { mermaidCodePreview, validateFlowchart } from './mermaid.ts'
 import { createMermaidFold, getMermaidFolds, restoreMermaidFolds } from './mermaid-fold.ts'
 import { createModelReview } from './model-review.ts'
-import { canPlaceReference, preservesReferences, referenceBoundary, referenceLink, referenceMarkdown } from './note-reference-model.ts'
+import { preservesReferences, referenceBoundary, referenceLink, referenceMarkdown } from './note-reference-model.ts'
 import { createNoteReferences, upgradeReferenceLabels } from './note-references.ts'
 import {
   precedingReview, precedingReviewKey, precedingSuggestions, samePrecedingSuggestion, samePrecedingTarget,
@@ -66,6 +69,7 @@ interface FormatProposal {
   range?: FormatRange
   doc?: ProseNode
   sourceMode: boolean
+  wholeDocument?: boolean
 }
 
 const layout = `
@@ -75,7 +79,6 @@ const layout = `
         <span class="study-document-label">当前笔记</span>
         <div class="study-document-controls">
           <button type="button" class="study-mermaid-collapse" data-part="collapse-diagrams" hidden>全部收起流程图</button>
-          <button type="button" class="study-reference-toggle" data-part="references" aria-expanded="false" title="在正文输入 @，或点此插入引用">插入引用</button>
           <button type="button" class="study-symbol-toggle" data-part="symbols" aria-expanded="false" title="在正文输入 #M 搜索数学符号">数学符号</button>
           <div class="study-view-switch" role="group" aria-label="编辑模式">
             <button type="button" data-part="visual-tab" aria-pressed="true">可视编辑</button>
@@ -128,6 +131,11 @@ const layout = `
           <span><strong>前序文本检查</strong><small data-part="preceding-hint"></small></span>
           <span class="study-action-arrow" aria-hidden="true">›</span>
         </button>
+        <button type="button" class="study-action" data-part="organize" aria-label="全文格式整理" aria-expanded="false">
+          <span class="study-action-icon" aria-hidden="true">▤</span>
+          <span><strong>全文格式整理</strong><small>划分章节、整理标题和列表</small></span>
+          <span class="study-action-arrow" aria-hidden="true">›</span>
+        </button>
         <button type="button" class="study-action" data-part="diagram" aria-expanded="false">
           <span class="study-action-icon study-flow-icon" aria-hidden="true">↳</span>
           <span><strong>生成流程图</strong><small>将流程描述转成 Mermaid</small></span>
@@ -147,6 +155,16 @@ const layout = `
         <div class="study-form-buttons">
           <button type="button" class="study-plain-button" data-part="close-diagram">取消</button>
           <button type="submit" class="study-primary-button" data-part="generate">生成并插入</button>
+        </div>
+      </form>
+      <form class="study-action-form study-organize-form" data-part="organize-form" aria-label="全文格式整理选项" hidden>
+        <p data-part="organize-description"></p>
+        <label class="study-organize-thinking">
+          <input type="checkbox" data-part="organize-thinking">本次启用模型思考
+        </label>
+        <div class="study-form-buttons">
+          <button type="button" class="study-plain-button" data-part="close-organize">关闭</button>
+          <button type="submit" class="study-primary-button" data-part="organize-submit">生成整理预览</button>
         </div>
       </form>
       <div class="study-action-form" data-part="format-review" hidden>
@@ -183,7 +201,6 @@ export async function mountStudyMarkdownEditor(
   const source = part<HTMLTextAreaElement>('source')
   const visualTab = part('visual-tab')
   const sourceTab = part('source-tab')
-  const referenceButton = part<HTMLButtonElement>('references')
   const symbolButton = part<HTMLButtonElement>('symbols')
   const symbolPicker = part<HTMLFormElement>('symbol-picker')
   const symbolQuery = part<HTMLInputElement>('symbol-query')
@@ -197,6 +214,11 @@ export async function mountStudyMarkdownEditor(
   const precedingEmpty = part('preceding-empty')
   const precedingList = part('preceding-list')
   const formatButton = part<HTMLButtonElement>('format')
+  const organizeButton = part<HTMLButtonElement>('organize')
+  const organizeForm = part<HTMLFormElement>('organize-form')
+  const organizeThinking = part<HTMLInputElement>('organize-thinking')
+  const organizeSubmit = part<HTMLButtonElement>('organize-submit')
+  const closeOrganize = part<HTMLButtonElement>('close-organize')
   const diagramButton = part<HTMLButtonElement>('diagram')
   const diagramForm = part<HTMLFormElement>('diagram-form')
   const description = part<HTMLTextAreaElement>('description')
@@ -212,6 +234,7 @@ export async function mountStudyMarkdownEditor(
   let sourceMode = false
   let lastPublished = markdown
   let pending: AbortController | undefined
+  let organizing: AbortController | undefined
   let proposal: FormatProposal | undefined
   let generated: string | undefined
   let symbolChoices: MathChoice[] = []
@@ -219,7 +242,7 @@ export async function mountStudyMarkdownEditor(
   let reviewProgress: 'idle' | 'checking' | 'error' = 'idle'
   let applyingModelSuggestion = false
   const mathCompletion = createMathCompletion(visual, () => !sourceMode)
-  const references = createNoteReferences(visual, referenceButton, () => !sourceMode)
+  const references = createNoteReferences(visual, () => !sourceMode)
   const mermaidFold = createMermaidFold(part<HTMLButtonElement>('collapse-diagrams'), () => !sourceMode, () => onMermaidFoldChange?.())
   const inputMenuActive = (editorView: EditorView) => references.active() || mathCompletion.active(editorView)
 
@@ -378,8 +401,6 @@ export async function mountStudyMarkdownEditor(
     visual.hidden = showSource
     toolbar.hidden = showSource
     mermaidFold.updateButton(view)
-    referenceButton.hidden = showSource
-    referenceButton.disabled = !canPlaceReference(view.state.doc, view.state.selection.to)
     source.hidden = !showSource
     sourceTab.setAttribute('aria-pressed', String(showSource))
     visualTab.setAttribute('aria-pressed', String(!showSource))
@@ -479,6 +500,19 @@ export async function mountStudyMarkdownEditor(
   function setDiagramForm(open: boolean) {
     diagramForm.hidden = !open
     diagramButton.setAttribute('aria-expanded', String(open))
+  }
+
+  function setOrganizeForm(open: boolean) {
+    organizeForm.hidden = !open
+    organizeButton.setAttribute('aria-expanded', String(open))
+    if (open) {
+      const model = !!assistant.organize
+      organizeThinking.parentElement!.hidden = !model
+      organizeThinking.checked = false
+      part('organize-description').textContent = model
+        ? '使用当前连接的主模型阅读整篇笔记。开启思考时，实际设置取决于模型服务。'
+        : '本地整理已有的章节标记、列表和代码块。'
+    }
   }
 
   function closePreceding(returnToEditor = false) {
@@ -617,6 +651,13 @@ export async function mountStudyMarkdownEditor(
     formatted.replaceChildren()
   }
 
+  function previewFormat(proposed: FormatProposal, original: string, scope: string) {
+    proposal = proposed
+    showFormatDiff(formatted, original, proposed.after)
+    formatScope.textContent = scope
+    formatReview.hidden = false
+  }
+
   function dismissDiagram() {
     generated = undefined
     diagramReady.hidden = true
@@ -628,6 +669,8 @@ export async function mountStudyMarkdownEditor(
     dismissFormat()
     dismissDiagram()
     formatButton.disabled = true
+    organizeButton.disabled = true
+    organizeSubmit.disabled = true
     diagramButton.disabled = true
     generateButton.disabled = true
     notify(message)
@@ -637,7 +680,15 @@ export async function mountStudyMarkdownEditor(
   function finishOperation(controller: AbortController) {
     if (pending !== controller) return
     pending = undefined
+    if (organizing === controller) {
+      organizing = undefined
+      organizeForm.removeAttribute('aria-busy')
+      organizeThinking.disabled = false
+      closeOrganize.textContent = '关闭'
+    }
     formatButton.disabled = false
+    organizeButton.disabled = false
+    organizeSubmit.disabled = false
     diagramButton.disabled = false
     generateButton.disabled = false
   }
@@ -651,6 +702,7 @@ export async function mountStudyMarkdownEditor(
     dismissDiagram()
     closePreceding()
     setDiagramForm(false)
+    setOrganizeForm(false)
     notify('')
   }
 
@@ -692,6 +744,7 @@ export async function mountStudyMarkdownEditor(
     const initialSourceMode = sourceMode
     const doc = sourceMode ? undefined : view.state.doc
     setDiagramForm(false)
+    setOrganizeForm(false)
     const controller = startOperation('正在整理格式…')
     const activity = observeActivity?.({ action: 'format', source: assistant.source ?? 'host' })
     try {
@@ -719,15 +772,77 @@ export async function mountStudyMarkdownEditor(
       }
       if (!after.trim()) throw new Error('整理结果为空。')
       if (range && initialSourceMode) after = after.replace(/(?:\r\n|\n|\r)+$/, '')
-      proposal = { before, after, range, doc, sourceMode: initialSourceMode }
-      showFormatDiff(formatted, original, after)
-      formatScope.textContent = range ? '选中块' : '整篇笔记'
-      formatReview.hidden = false
+      previewFormat({ before, after, range, doc, sourceMode: initialSourceMode }, original, range ? '选中块' : '整篇笔记')
       notify('')
       activity?.finish('success', '整理预览待确认')
     } catch {
       activity?.finish(controller.signal.aborted ? 'cancelled' : 'error')
       if (!controller.signal.aborted) notify('整理失败，可以重试。', true)
+    } finally {
+      finishOperation(controller)
+    }
+  }
+
+  async function proposeOrganization() {
+    if (pending) return
+    const before = getMarkdown()
+    if (!before.trim()) {
+      notify('写一些内容后再整理全文。')
+      return
+    }
+    const limitMessage = '单次全文整理支持最多 ' + documentFormatLimit.toLocaleString('zh-CN')
+      + ' 字符和 ' + documentFormatBlockLimit + ' 个 Markdown 块。'
+    if (before.length > documentFormatLimit) {
+      notify(limitMessage, true)
+      return
+    }
+
+    const thinking = organizeThinking.checked
+    const currentAssistant = assistant
+    const controller = startOperation('正在整理全文，可以继续编辑。')
+    organizing = controller
+    organizeForm.setAttribute('aria-busy', 'true')
+    organizeThinking.disabled = true
+    closeOrganize.textContent = '取消整理'
+    const activity = observeActivity?.({ action: 'organize', source: currentAssistant.organize ? currentAssistant.source ?? 'host' : 'local' })
+    try {
+      const parser = crepe.editor.action((ctx) => ctx.get(remarkCtx))
+      const original = parser.parse(before)
+      const normalized = await formatMarkdown(before)
+      controller.signal.throwIfAborted()
+      const normalizedTree = parser.parse(normalized)
+      const canNormalize = keepsMarkdownContent(original, normalizedTree)
+      const base = canNormalize ? normalized : before
+      const baseTree = canNormalize ? normalizedTree : original
+      const plan = prepareDocumentFormat(base, baseTree, thinking)
+      if (!isDocumentFormatRequest({ ...plan.request })) throw new Error(limitMessage)
+      const changes = currentAssistant.organize
+        ? await currentAssistant.organize(plan.request, controller.signal, activity?.receive)
+        : plan.localEdits()
+      controller.signal.throwIfAborted()
+      if (before !== getMarkdown()) {
+        activity?.finish('cancelled', '笔记已有新编辑')
+        notify('整理期间笔记有新改动。可重新生成预览。')
+        return
+      }
+      const after = plan.apply(changes)
+      if (!keepsMarkdownContent(original, parser.parse(after))) throw new Error('这次整理会改变原有公式、代码或链接，可以重试。')
+      if (after.trimEnd() === before.trimEnd()) {
+        activity?.finish('empty', '全文无需调整')
+        notify('没有需要调整的格式或章节。')
+        return
+      }
+      const focusPreview = organizeForm.contains(root.ownerDocument.activeElement)
+      setOrganizeForm(false)
+      previewFormat({ before, after, sourceMode, wholeDocument: true }, before,
+        changes.length ? '全文 · ' + changes.length + ' 处章节调整' : '整篇笔记')
+      notify('')
+      if (focusPreview) formatted.focus({ preventScroll: true })
+      activity?.finish('success', '全文整理预览待确认')
+    } catch (error) {
+      const cancelled = controller.signal.aborted
+      activity?.finish(cancelled ? 'cancelled' : 'error')
+      if (!cancelled) notify(error instanceof Error ? error.message : '全文整理失败，可以重试。', true)
     } finally {
       finishOperation(controller)
     }
@@ -768,6 +883,8 @@ export async function mountStudyMarkdownEditor(
   }
 
   async function generateDiagram(text: string, automatic = false) {
+    if (organizing) return
+    setOrganizeForm(false)
     if (!text.trim()) {
       setDiagramForm(true)
       notify('写出至少两个步骤，再生成流程图。')
@@ -837,11 +954,41 @@ export async function mountStudyMarkdownEditor(
     closePreceding(true)
   }, eventOptions)
   formatButton.addEventListener('click', () => { void proposeFormat() }, eventOptions)
+  organizeButton.addEventListener('click', () => {
+    if (!organizeForm.hidden) {
+      setOrganizeForm(false)
+      return
+    }
+    setDiagramForm(false)
+    closePreceding()
+    dismissFormat()
+    dismissDiagram()
+    setOrganizeForm(true)
+    organizeSubmit.focus()
+  }, eventOptions)
+  organizeForm.addEventListener('submit', (event) => {
+    event.preventDefault()
+    void proposeOrganization()
+  }, eventOptions)
+  closeOrganize.addEventListener('click', () => {
+    if (organizing) {
+      organizing.abort()
+      finishOperation(organizing)
+      notify('已取消全文整理。')
+    }
+    setOrganizeForm(false)
+    organizeButton.focus()
+  }, eventOptions)
+  organizeForm.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || event.isComposing) return
+    event.preventDefault()
+    closeOrganize.click()
+  }, eventOptions)
   part('discard-format').addEventListener('click', dismissFormat, eventOptions)
   part('apply-format').addEventListener('click', () => {
     if (!proposal) return
-    const { before, after, range, doc, sourceMode: initialSourceMode } = proposal
-    if (initialSourceMode !== sourceMode || before !== getMarkdown() || (doc && doc !== view.state.doc)) {
+    const { before, after, range, doc, sourceMode: initialSourceMode, wholeDocument } = proposal
+    if (before !== getMarkdown() || (!wholeDocument && (initialSourceMode !== sourceMode || (doc && doc !== view.state.doc)))) {
       dismissFormat()
       notify('笔记已有新编辑，请重新整理。')
       return
@@ -854,14 +1001,25 @@ export async function mountStudyMarkdownEditor(
         notify('这次整理改动了引用的出处，原文已保留。', true)
         return false
       }
+      let formattedDoc: ProseNode | null = null
       if (checkReferences && (!range || sourceMode)) {
         const original = sourceMode ? parse(before) : view.state.doc
         const formattedMarkdown = range ? before.slice(0, range.from) + after + before.slice(range.to) : after
-        const formattedDoc = parse(formattedMarkdown)
+        formattedDoc = parse(formattedMarkdown)
         if (!original || !formattedDoc) throw new Error('整理结果无法载入')
         if (!canApply(original, formattedDoc)) return
       }
-      if (!range) setMarkdown(after)
+      if (wholeDocument && !sourceMode) {
+        formattedDoc ??= parse(after)
+        if (!formattedDoc) throw new Error('整理结果无法载入')
+        const { state } = view
+        const folds = getMermaidFolds(state)
+        const tr = closeHistory(state.tr).replaceWith(0, state.doc.content.size, formattedDoc.content)
+        view.dispatch(tr)
+        view.dispatch(closeHistory(view.state.tr))
+        restoreMermaidFolds(view, folds)
+        publish(getMarkdown())
+      } else if (!range) setMarkdown(after)
       else if (sourceMode) {
         source.setRangeText(after, range.from, range.to, 'end')
         publish(source.value)
@@ -888,6 +1046,7 @@ export async function mountStudyMarkdownEditor(
     dismissFormat()
     dismissDiagram()
     closePreceding()
+    setOrganizeForm(false)
     description.value = diagramContext()
     setDiagramForm(true)
     description.focus()

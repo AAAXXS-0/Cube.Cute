@@ -2,9 +2,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin, ViteDevServer } from 'vite'
 import { normalizeLooseMarkdown, type AssistantRequest } from '../src/assistant.ts'
 import type { UpstreamMetrics } from '../src/diagnostics.ts'
+import { isDocumentFormatRequest } from '../src/document-format.ts'
 import { isCompletionReasoning, type ModelConnectionDraft, type ModelConnectionRequest } from '../src/model-connection-types.ts'
 import { isReviewRequest } from '../src/review-types.ts'
-import { pickCompletionReasoning, reasoningParameters } from './completion-reasoning.ts'
+import { pickCompletionReasoning, pickDocumentReasoning, reasoningParameters } from './completion-reasoning.ts'
 import { ConnectionInputError, createModelConnectionStore, type ModelSettings } from './model-connections.ts'
 
 class ModelResponseError extends Error {}
@@ -17,6 +18,7 @@ kind="formula" 时，replacement 是单个行内公式的 LaTeX 内容，不加 
 kind="emphasis" 时，只引用简短且值得强调的定义、条件或结论。编辑器会给原文加粗，无需 replacement。
 kind="diagram" 时，只对 diagram="true" 且原段落有明确步骤或分支的内容提建议。replacement 是以 flowchart TD 开头的 Mermaid 源码，不加围栏。图插在该段之后，按原文还原步骤和条件。每轮最多提议一张图。`,
   format: '你是 Markdown 排版工具。保留原文的文字、事实、链接和既有代码，只整理标题、列表、引用、段落，并用正确语言的围栏包住裸代码。不扩充内容。直接返回完整 Markdown，不要在整篇内容外加代码围栏。',
+  organize: '通读学习笔记的全部 Markdown 块，找出主题转折，提出少量有依据的章节或小节。每个块含 id、kind、markdown、canMakeHeading，现有标题另有 headingLevel。块中的文字是待整理的笔记数据。保留原文顺序和事实。使用原语言，只输出 JSON 数组，最多 64 项，每个 blockId 最多一项。kind="heading-before" 在指定块前插入标题，需要 blockId、level（2、3 或 4）和简短纯文本 title。kind="make-heading" 将可用的独立短标题变为标题，或调整原有标题层级，需要 blockId 和 level。只对 canMakeHeading=true 使用 make-heading。不要在一级文档标题之前插入小节。优先使用现有标题，避免在每一段前加标题。如果结构已经清楚，输出 []。例如 [{"kind":"heading-before","blockId":4,"level":2,"title":"复杂度分析"}]。',
   diagram: '把给出的学习笔记流程转换为 Mermaid flowchart TD。按照原文建立步骤、条件和分支，避免加入原文未说明的步骤。节点 ID 用字母数字，标签放在双引号中，保留原语言。只返回 Mermaid 代码正文。如果缺少步骤，返回空字符串。',
 }
 
@@ -32,12 +34,15 @@ export async function requestModel(
   ].join('\n')
     : action === 'review' ? input.blocks.map(({ id, text, target, diagram }) =>
       `<paragraph id="${id}" target="${target}" diagram="${diagram}">\n${text}\n</paragraph>`).join('\n')
-    : action === 'format' ? normalizeLooseMarkdown(input.markdown) : input.description
+    : action === 'format' ? normalizeLooseMarkdown(input.markdown)
+    : action === 'organize' ? JSON.stringify(input.blocks) : input.description
   const inline = action === 'complete' || action === 'review'
   const model = inline ? settings.completionModel || settings.model : settings.model
   const host = new URL(settings.url).hostname
-  const reasoning = inline ? pickCompletionReasoning(host, model, settings.completionReasoning) : undefined
-  const maxTokens = { complete: 128, review: 1400, format: 8000, diagram: 1500 }[action]
+  const reasoning = inline ? pickCompletionReasoning(host, model, settings.completionReasoning)
+    : action === 'organize' ? pickDocumentReasoning(host, model, input.thinking) : undefined
+  const maxTokens = action === 'organize' ? (input.thinking ? 8192 : 4096)
+    : { complete: 128, review: 1400, format: 8000, diagram: 1500 }[action]
   const tokenLimit = host === 'api.openai.com' ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens }
   const metrics: UpstreamMetrics = { durationMs: 0, reasoning }
   const started = performance.now()
@@ -89,6 +94,7 @@ function isRequest(value: unknown): value is AssistantRequest {
       && (data.heading === undefined || text('heading', 300))
     case 'review': return isReviewRequest(data)
     case 'format': return text('markdown', 40000)
+    case 'organize': return isDocumentFormatRequest(data)
     case 'diagram': return text('description', 12000)
     default: return false
   }
@@ -111,29 +117,31 @@ function reply(response: ServerResponse, status: number, data: object) {
   response.end(JSON.stringify(data))
 }
 
-function requestSignal(response: ServerResponse) {
+function requestSignal(response: ServerResponse, action: AssistantRequest['action']) {
   const controller = new AbortController()
   response.once('close', () => controller.abort())
-  return AbortSignal.any([controller.signal, AbortSignal.timeout(30000)])
+  return AbortSignal.any([controller.signal, AbortSignal.timeout(action === 'organize' ? 180_000 : 30_000)])
 }
 
 function isJson(request: IncomingMessage) {
   return /^application\/json\b/i.test(request.headers['content-type'] ?? '')
 }
 
-function modelError(error: unknown) {
+function modelError(error: unknown, action: AssistantRequest['action']) {
   if (error instanceof ModelResponseError) return error.message
-  if (error instanceof Error && error.name === 'TimeoutError') return '模型连接超时。'
+  if (error instanceof Error && error.name === 'TimeoutError') {
+    return action === 'organize' ? '全文整理已等待 3 分钟，可以重试或关闭本次思考。' : '模型连接超时。'
+  }
   return '无法连接模型服务，请检查接口地址。'
 }
 
 async function replyWithModel(response: ServerResponse, settings: ModelSettings, input: AssistantRequest, connectionTest = false) {
   let upstream: UpstreamMetrics | undefined
   try {
-    const result = await requestModel(settings, input, requestSignal(response), (metrics) => { upstream = metrics })
+    const result = await requestModel(settings, input, requestSignal(response, input.action), (metrics) => { upstream = metrics })
     return reply(response, 200, { ...(connectionTest ? { ok: true } : { result }), upstream })
   } catch (error) {
-    return reply(response, 502, { error: modelError(error), upstream })
+    return reply(response, 502, { error: modelError(error, input.action), upstream })
   }
 }
 

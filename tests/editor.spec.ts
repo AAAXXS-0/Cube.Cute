@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { expect, test, type Page } from '@playwright/test'
 import type { MathfieldElement } from 'mathlive'
+import type { DocumentFormatRequest } from '../src/document-format.ts'
 import type { ReviewBlock, ReviewSuggestion } from '../src/review-types.ts'
 
 const visualTab = (page: Page) => page.getByRole('button', { name: '可视编辑', exact: true })
@@ -76,14 +77,16 @@ test('文内引用：鼠标选择部分原文、返回写入点并单步撤销',
   await openDraft(page, '先考虑 **对数定义** 的范围。本句还有后文。\n\n在这里写总结。')
   await visualTab(page).click()
   await visual(page).press('Control+End')
-  const insert = page.getByRole('button', { name: '插入引用', exact: true })
+  await expect(page.locator('.study-document-header').getByRole('button', { name: '插入引用', exact: true })).toHaveCount(0)
+  const insert = page.locator('.milkdown-toolbar').getByRole('button', { name: '插入引用', exact: true })
   const pick = page.getByRole('option', { name: '从正文选择' })
+  await page.keyboard.press('Shift+Home')
   await insert.click()
   await pick.click()
   await page.keyboard.press('Escape')
   await expect(visual(page)).toBeFocused()
   await page.keyboard.press('Shift+Home')
-  await page.locator('.milkdown-toolbar').getByRole('button', { name: '插入引用', exact: true }).click()
+  await insert.click()
   await page.getByRole('searchbox', { name: '搜索笔记原文' }).fill('定义')
   await pick.click()
   const text = visual(page).getByText('对数定义', { exact: true })
@@ -384,6 +387,94 @@ test('limits formatting to the selected Markdown blocks in either editing mode',
   await expect(preview).not.toContainText('保留')
   await apply.click()
   await expect(source(page)).toHaveValue(expected)
+})
+
+test('全文格式整理手动读取整篇笔记，保留公式、引用和收起的图', async ({ page }) => {
+  const anchor = 'study-ref-' + '1'.repeat(24)
+  const formula = String.raw`$\log_2 n$`
+  const diagram = '```mermaid\nflowchart LR\nA --> B\n```'
+  const draft = [
+    '# 二分查找', '<wbr id="' + anchor + '">有序序列是前提。<!-- study-ref-end:' + anchor + ' -->',
+    '先检查范围，再取中点。', diagram, '复杂度', '比较次数为 ' + formula + '，参见 [@有序序列](#' + anchor + ')。',
+    '末尾记录边界条件。',
+  ].join('\n\n')
+  let payload: DocumentFormatRequest | undefined
+  await page.route('**/api/study-markdown-connections', (route) => route.fulfill({
+    json: { activeId: 'fixture', connections: [{ id: 'fixture', name: '样例', url: 'https://example.invalid/v1', model: 'fixture', hasKey: false }] },
+  }))
+  await page.route('**/api/study-markdown-assistant?*', (route) => {
+    const input = route.request().postDataJSON()
+    if (input.action !== 'organize') return route.fulfill({ json: { result: null } })
+    payload = input
+    const outline = payload!.blocks
+    return route.fulfill({ json: { result: JSON.stringify([
+      { kind: 'heading-before', blockId: outline.find((block) => block.markdown.includes('取中点'))!.id, level: 2, title: '查找步骤' },
+      { kind: 'make-heading', blockId: outline.find((block) => block.markdown === '复杂度')!.id, level: 2 },
+    ]) } })
+  })
+  await openDraft(page, draft)
+  await visualTab(page).click()
+  const fold = visual(page).getByRole('button', { name: 'Mermaid 流程图', exact: true })
+  await fold.click()
+  await visual(page).press('Control+End')
+  await page.keyboard.press('Shift+Home')
+  await page.getByRole('button', { name: '全文格式整理', exact: true }).click()
+  expect(payload).toBeUndefined()
+  await page.getByRole('checkbox', { name: '本次启用模型思考' }).check()
+  await page.getByRole('button', { name: '生成整理预览' }).click()
+  const preview = page.getByRole('region', { name: '整理预览' })
+  await expect(preview).toContainText('## 查找步骤')
+  expect(payload?.thinking).toBe(true)
+  expect(payload?.blocks[0].headingLevel).toBe(1)
+  expect(payload?.blocks.at(-1)?.markdown).toBe('末尾记录边界条件。')
+  await expect(visual(page).getByRole('heading', { name: '查找步骤' })).toHaveCount(0)
+  await page.getByRole('button', { name: '应用整理' }).click()
+  await expect(visual(page).getByRole('heading', { name: '查找步骤', level: 2 })).toBeVisible()
+  await expect(visual(page).getByRole('heading', { name: '复杂度', level: 2 })).toBeVisible()
+  await expect(fold).toHaveAttribute('aria-expanded', 'false')
+  await expect(visual(page).getByRole('link', { name: '@有序序列' })).toHaveAttribute('href', '#' + anchor)
+  await sourceTab(page).click()
+  expect(await source(page).inputValue()).toContain(formula)
+  expect(await source(page).inputValue()).toContain(diagram)
+})
+
+test('全文格式整理可以取消，等待期间的修改使旧预览失效', async ({ page }) => {
+  await page.route('**/api/study-markdown-connections', (route) => route.fulfill({
+    json: { activeId: 'fixture', connections: [{ id: 'fixture', name: '样例', url: 'https://example.invalid/v1', model: 'fixture', hasKey: false }] },
+  }))
+  let release: (() => void) | undefined
+  await page.route('**/api/study-markdown-assistant?*', async (route) => {
+    if (route.request().postDataJSON().action !== 'organize') return route.fulfill({ json: { result: null } })
+    await new Promise<void>((resolve) => { release = resolve })
+    await route.fulfill({ json: { result: '[]' } }).catch(() => {})
+  })
+  const draft = '保留原稿。'
+  await openDraft(page, draft)
+  await page.getByRole('button', { name: '全文格式整理', exact: true }).click()
+  const generate = page.getByRole('button', { name: '生成整理预览' })
+  await generate.click()
+  await expect.poll(() => !!release).toBe(true)
+  await source(page).fill(draft + '\n\n等待时写下的新内容。')
+  release!()
+  await expect(page.getByText('整理期间笔记有新改动。可重新生成预览。')).toBeVisible()
+  await expect(page.getByRole('region', { name: '整理预览' })).toBeHidden()
+  release = undefined
+  await generate.click()
+  await expect.poll(() => !!release).toBe(true)
+  await page.getByRole('button', { name: '取消整理', exact: true }).click()
+  release!()
+  await expect(page.getByText('已取消全文整理。')).toBeVisible()
+  await expect(source(page)).toHaveValue(draft + '\n\n等待时写下的新内容。')
+})
+
+test('全文格式整理可在本地识别明确的章节标题', async ({ page }) => {
+  await openDraft(page, '第一章 定义\n\n这是正文。\n\n第一节 性质\n\n继续推导。\n')
+  await page.getByRole('button', { name: '全文格式整理', exact: true }).click()
+  await expect(page.getByRole('checkbox', { name: '本次启用模型思考' })).toBeHidden()
+  await page.getByRole('button', { name: '生成整理预览' }).click()
+  await expect(page.getByRole('region', { name: '整理预览' })).toContainText('### 第一节 性质')
+  await page.getByRole('button', { name: '应用整理' }).click()
+  await expect(source(page)).toHaveValue('## 第一章 定义\n\n这是正文。\n\n### 第一节 性质\n\n继续推导。\n')
 })
 
 test('folds Mermaid blocks independently and opens code from a folded summary', async ({ page }) => {

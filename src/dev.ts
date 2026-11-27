@@ -1,5 +1,5 @@
 import { clearDiagnostics, diagnosticActions, diagnosticLimit, diagnosticPrefix, diagnosticSources, diagnosticStates, readDiagnostics, type UpstreamMetrics } from './diagnostics.ts'
-import type { AppliedReasoning } from './model-connection-types.ts'
+import { isCompletionReasoning, type AppliedReasoning } from './model-connection-types.ts'
 import './demo.css'
 import './dev.css'
 
@@ -19,6 +19,10 @@ const reasoningLabels: Record<AppliedReasoning, string> = {
   'enable-thinking-false': 'enable_thinking',
   'reasoning-effort-none': 'reasoning_effort',
   'openrouter-off': 'reasoning.enabled',
+  'thinking-enabled': 'thinking.type=enabled',
+  'enable-thinking-true': 'enable_thinking=true',
+  'reasoning-effort-low': 'reasoning_effort=low',
+  'openrouter-on': 'reasoning.enabled=true',
 }
 
 function duration(value?: number): string {
@@ -28,8 +32,9 @@ function duration(value?: number): string {
 
 function showReasoning(upstream?: UpstreamMetrics): [string, string?] {
   const mode = upstream?.reasoning
-  const requestedOff = mode !== undefined && mode !== 'provider'
-  const request = requestedOff ? `请求关闭 · ${reasoningLabels[mode]}` : mode === 'provider' ? reasoningLabels.provider : undefined
+  const requestedOff = mode !== 'provider' && isCompletionReasoning(mode)
+  const request = !mode || mode === 'provider' ? mode && reasoningLabels.provider
+    : (requestedOff ? '请求关闭 · ' : '请求开启 · ') + reasoningLabels[mode]
   const tokens = upstream?.reasoningTokens
   if (tokens !== undefined && tokens > 0) {
     return [`上游${requestedOff ? '仍' : ''}报告 ${tokens} 个思考 token`, request]

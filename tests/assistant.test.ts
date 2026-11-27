@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { fencedCode, formatMarkdown, inferFlowchart, localCompletion, normalizeLooseMarkdown } from '../src/assistant.ts'
+import { parseDocumentFormatEdits, type DocumentFormatRequest } from '../src/document-format.ts'
 import { requestModel } from '../server/model-assistant.ts'
 import { createModelConnectionStore } from '../server/model-connections.ts'
 
@@ -124,6 +125,35 @@ test('sends prior text review to the configured completion model with raw LaTeX 
   })
   const blocks = [{ id: 1, text: `积分 ${formula}`, target: true, diagram: false }]
   assert.equal(await requestModel(settings, { action: 'review', blocks }, new AbortController().signal), '[]')
+})
+
+test('organizes the full document on the main model with per-run Qwen thinking settings', async (context) => {
+  const settings = {
+    url: 'https://ws-fixture.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions',
+    model: 'qwen3.8-flash',
+    completionModel: 'short-model',
+    completionReasoning: 'provider' as const,
+  }
+  const blocks: DocumentFormatRequest['blocks'] = [
+    { id: 1, kind: 'heading', markdown: '# 笔记', headingLevel: 1, canMakeHeading: false },
+    { id: 2, kind: 'paragraph', markdown: '最后一段也需要上下文。', canMakeHeading: true },
+  ]
+  const response = [{ kind: 'heading-before', blockId: 2, level: 2, title: '总结' }]
+  const payloads: { model: string; reasoning_effort: string; messages: { content: string }[] }[] = []
+  context.mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL, config?: RequestInit) => {
+    payloads.push(JSON.parse(String(config?.body)))
+    return Response.json({ choices: [{ message: { content: JSON.stringify(response) }, finish_reason: 'stop' }] })
+  })
+  const signal = new AbortController().signal
+  const result = await requestModel(settings, { action: 'organize', blocks, thinking: true }, signal, (metrics) => {
+    assert.equal(metrics.reasoning, 'reasoning-effort-low')
+  })
+  await requestModel(settings, { action: 'organize', blocks, thinking: false }, signal)
+  assert.deepEqual(parseDocumentFormatEdits(result), response)
+  assert.deepEqual(payloads.map((payload) => payload.model), [settings.model, settings.model])
+  assert.deepEqual(payloads.map((payload) => payload.reasoning_effort), ['low', 'none'])
+  assert.deepEqual(JSON.parse(payloads[0].messages[1].content), blocks)
+  assert.throws(() => parseDocumentFormatEdits(JSON.stringify([...response, ...response])), /位置或层级无效/)
 })
 
 test('reopens stored model connections and retains the API key when editing', (context) => {

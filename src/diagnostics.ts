@@ -1,9 +1,10 @@
-import { isCompletionReasoning, type AppliedReasoning } from './model-connection-types.ts'
+import { isAppliedReasoning, type AppliedReasoning } from './model-connection-types.ts'
 
 export const diagnosticActions = {
   complete: '行内补全',
   review: '前序文本检查',
   format: '整理格式',
+  organize: '全文格式整理',
   diagram: '生成 Mermaid',
   'models-read': '读取模型连接',
   'models-save': '保存模型连接',
@@ -78,7 +79,7 @@ export function httpMetrics(response: Response, body: { upstream?: unknown } | n
     upstream: {
       durationMs: data.durationMs,
       status: nonNegativeNumber(data.status) ? data.status : undefined,
-      reasoning: isCompletionReasoning(data.reasoning) && data.reasoning !== 'auto' ? data.reasoning : undefined,
+      reasoning: isAppliedReasoning(data.reasoning) ? data.reasoning : undefined,
       reasoningTokens: nonNegativeNumber(data.reasoningTokens) ? data.reasoningTokens : undefined,
       returnedReasoning: data.returnedReasoning === true,
       truncated: data.truncated === true,

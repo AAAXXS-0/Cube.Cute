@@ -1,4 +1,5 @@
 import { httpMetrics, type ObserveHttp } from './diagnostics.ts'
+import { parseDocumentFormatEdits, type DocumentFormatEdit, type DocumentFormatRequest } from './document-format.ts'
 import { formulaForCue } from './math-symbols.ts'
 import { parseReviewSuggestions, type ReviewRequest, type ReviewSuggestion } from './review-types.ts'
 
@@ -15,6 +16,7 @@ export interface MarkdownAssistant {
   complete(input: CompletionRequest, signal: AbortSignal, observe?: ObserveHttp): Promise<string | null>
   review?(input: ReviewRequest, signal: AbortSignal, observe?: ObserveHttp): Promise<ReviewSuggestion[]>
   format(markdown: string, signal: AbortSignal, observe?: ObserveHttp): Promise<string>
+  organize?(input: DocumentFormatRequest, signal: AbortSignal, observe?: ObserveHttp): Promise<DocumentFormatEdit[]>
   diagram(description: string, signal: AbortSignal, observe?: ObserveHttp): Promise<string | null>
 }
 
@@ -22,6 +24,7 @@ export type AssistantRequest =
   | ({ action: 'complete' } & CompletionRequest)
   | ({ action: 'review' } & ReviewRequest)
   | { action: 'format'; markdown: string }
+  | ({ action: 'organize' } & DocumentFormatRequest)
   | { action: 'diagram'; description: string }
 
 export function fencedCode(language: string, code: string): string {
@@ -197,7 +200,10 @@ export function createHttpMarkdownAssistant(endpoint: string): MarkdownAssistant
     })
     const body = await response.json().catch(() => null)
     if (observe) observe(httpMetrics(response, body))
-    if (!response.ok || !body) throw new Error('写作助手请求失败')
+    if (!response.ok || !body) {
+      const message = input.action === 'organize' && typeof body?.error === 'string' ? body.error : '写作助手请求失败'
+      throw new Error(message)
+    }
     return typeof body.result === 'string' ? body.result : null
   }
 
@@ -207,6 +213,7 @@ export function createHttpMarkdownAssistant(endpoint: string): MarkdownAssistant
     complete: (input, signal, observe) => request({ action: 'complete', ...input }, signal, observe),
     review: async (input, signal, observe) => parseReviewSuggestions(await request({ action: 'review', ...input }, signal, observe)),
     format: async (markdown, signal, observe) => (await request({ action: 'format', markdown }, signal, observe)) ?? markdown,
+    organize: async (input, signal, observe) => parseDocumentFormatEdits(await request({ action: 'organize', ...input }, signal, observe)),
     diagram: (description, signal, observe) => request({ action: 'diagram', description }, signal, observe),
   }
 }

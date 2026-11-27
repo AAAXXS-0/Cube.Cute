@@ -57,7 +57,7 @@ function queryAtCursor(state: EditorState): Query | undefined {
   return { from, to: pos, keyword: match[1] }
 }
 
-export function createNoteReferences(host: HTMLElement, toggle: HTMLButtonElement, enabled: () => boolean) {
+export function createNoteReferences(host: HTMLElement, enabled: () => boolean) {
   const doc = host.ownerDocument
   const win = doc.defaultView!
   const ui = doc.createElement('div')
@@ -121,7 +121,6 @@ export function createNoteReferences(host: HTMLElement, toggle: HTMLButtonElemen
   function closeMenu() {
     session = undefined
     menu.hidden = pick.hidden = true
-    toggle.setAttribute('aria-expanded', 'false')
     if (owner?.getAttribute('aria-controls') === optionsId) {
       for (const name of ['aria-controls', 'aria-autocomplete', 'aria-activedescendant']) owner.removeAttribute(name)
     }
@@ -207,7 +206,6 @@ export function createNoteReferences(host: HTMLElement, toggle: HTMLButtonElemen
     if (!selection.empty) view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, to)))
     session = { mode: 'search', doc, insertion: { from: to, to }, keyword: '' }
     input.value = ''
-    toggle.setAttribute('aria-expanded', 'true')
     showChoices(view)
     input.focus({ preventScroll: true })
   }
@@ -377,8 +375,6 @@ export function createNoteReferences(host: HTMLElement, toggle: HTMLButtonElemen
       const controller = new AbortController()
       const options = { signal: controller.signal }
       host.append(ui)
-      toggle.addEventListener('pointerdown', (event) => event.preventDefault(), options)
-      toggle.addEventListener('click', () => openFromToolbar(view), options)
       input.addEventListener('input', () => {
         if (session?.mode !== 'search') return
         session.keyword = input.value
@@ -434,13 +430,13 @@ export function createNoteReferences(host: HTMLElement, toggle: HTMLButtonElemen
         origin?.focus({ preventScroll: true })
       }, options)
       doc.addEventListener('pointerdown', (event) => {
-        if (!(event.target instanceof Node) || ui.contains(event.target) || toggle.contains(event.target)) return
+        if (!(event.target instanceof Node) || ui.contains(event.target)) return
         if (session?.mode !== 'select') closeMenu()
         closeReader()
       }, { ...options, capture: true })
       doc.addEventListener('focusin', (event) => {
         const target = event.target
-        if (!(target instanceof Node) || ui.contains(target) || host.contains(target) || toggle.contains(target)) return
+        if (!(target instanceof Node) || ui.contains(target) || host.contains(target)) return
         if (session?.mode !== 'select') closeMenu()
         closeReader()
       }, options)
@@ -448,7 +444,6 @@ export function createNoteReferences(host: HTMLElement, toggle: HTMLButtonElemen
       win.addEventListener('scroll', () => placePopups(view), { ...options, capture: true, passive: true })
       return {
         update(view, previous) {
-          toggle.disabled = !enabled() || !canPlaceReference(view.state.doc, view.state.selection.to)
           if (view.state.doc !== previous.doc) {
             closeReader()
             returnTo = undefined
