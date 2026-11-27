@@ -51,9 +51,15 @@ export function getMermaidFolds(state: EditorState): string[] {
   return folded?.size ? diagramKeys(state.doc).filter(({ position }) => folded.has(position)).map(({ key }) => key) : []
 }
 
-export function restoreMermaidFolds(view: EditorView, keys: readonly string[]) {
+export function mermaidFoldStates(doc: ProseNode, keys: readonly string[]) {
   const saved = new Set(Array.isArray(keys) ? keys : [])
-  const folded = new Set(saved.size ? diagramKeys(view.state.doc).filter(({ key }) => saved.has(key)).map(({ position }) => position) : [])
+  return saved.size
+    ? diagramKeys(doc).map(({ position, key }) => ({ position, folded: saved.has(key) }))
+    : mermaidBlocks(doc).map(({ position }) => ({ position, folded: false }))
+}
+
+export function restoreMermaidFolds(view: EditorView, keys: readonly string[]) {
+  const folded = new Set(mermaidFoldStates(view.state.doc, keys).filter(({ folded }) => folded).map(({ position }) => position))
   const previous = foldKey.getState(view.state)
   if (previous?.size === folded.size && [...folded].every((position) => previous.has(position))) return
   view.dispatch(view.state.tr.setMeta(foldKey, folded))

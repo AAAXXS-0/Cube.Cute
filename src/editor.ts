@@ -9,6 +9,7 @@ import { listItem } from '@milkdown/crepe/feature/list-item'
 import { placeholder } from '@milkdown/crepe/feature/placeholder'
 import { table } from '@milkdown/crepe/feature/table'
 import { toolbar as selectionToolbar } from '@milkdown/crepe/feature/toolbar'
+import { codeBlockConfig } from '@milkdown/kit/component/code-block'
 import { editorViewCtx, editorViewOptionsCtx, parserCtx, remarkCtx, remarkStringifyOptionsCtx, serializerCtx } from '@milkdown/kit/core'
 import { redoCommand, undoCommand } from '@milkdown/kit/plugin/history'
 import {
@@ -26,7 +27,7 @@ import type { ObserveActivity } from './diagnostics.ts'
 import {
   documentFormatBlockLimit, documentFormatLimit, isDocumentFormatRequest, keepsMarkdownContent, prepareDocumentFormat,
 } from './document-format.ts'
-import { showFormatDiff } from './format-review.ts'
+import { createFormatPreview } from './format-preview.ts'
 import { earlierText, inlineAssistant, suggestionKey } from './inline-assistant.ts'
 import { createMathCompletion, insertVisualMath } from './math-completion.ts'
 import { searchMathSymbols, type MathChoice } from './math-symbols.ts'
@@ -77,7 +78,7 @@ const layout = `
     <section class="study-document" aria-label="笔记编辑器">
       <header class="study-document-header">
         <span class="study-document-label">当前笔记</span>
-        <div class="study-document-controls">
+        <div class="study-document-controls" data-part="document-controls">
           <button type="button" class="study-mermaid-collapse" data-part="collapse-diagrams" hidden>全部收起流程图</button>
           <button type="button" class="study-symbol-toggle" data-part="symbols" aria-expanded="false" title="在正文输入 #M 搜索数学符号">数学符号</button>
           <div class="study-view-switch" role="group" aria-label="编辑模式">
@@ -110,6 +111,28 @@ const layout = `
       </div>
       <div class="study-rich-editor" data-part="visual"></div>
       <textarea class="study-source-editor" data-part="source" aria-label="Markdown 源码" placeholder="输入 Markdown…" spellcheck="false" hidden></textarea>
+      <section class="study-format-preview" data-part="format-preview-pane" aria-label="正文整理预览" hidden>
+        <div class="study-preview-toolbar">
+          <div class="study-view-switch" role="group" aria-label="预览视图">
+            <button type="button" data-preview-mode="before">原文</button>
+            <button type="button" data-preview-mode="after">整理后</button>
+            <button type="button" data-preview-mode="source">源码差异</button>
+          </div>
+          <div class="study-preview-navigation" role="group" aria-label="改动导航" data-preview-navigation>
+            <button type="button" data-preview-previous aria-label="上一处改动" title="上一处改动">↑</button>
+            <span role="status" data-preview-position></span>
+            <button type="button" data-preview-next aria-label="下一处改动" title="下一处改动">↓</button>
+          </div>
+          <button type="button" class="study-close-preview" data-part="close-preview">收起预览</button>
+          <div data-part="preview-verdict"></div>
+        </div>
+        <p class="study-preview-same-layout" data-preview-same-layout hidden>正文版式相同，可查看「源码差异」。</p>
+        <div class="milkdown">
+          <div class="ProseMirror study-preview-document" data-preview-content="before" hidden></div>
+          <div class="ProseMirror study-preview-document" data-preview-content="after" hidden></div>
+        </div>
+        <pre class="study-format-diff" data-preview-content="source" role="region" aria-label="Markdown 源码差异" tabindex="0" hidden></pre>
+      </section>
     </section>
     <aside class="study-assistant-panel" aria-label="写作助手">
       <header class="study-assistant-header">
@@ -169,11 +192,12 @@ const layout = `
       </form>
       <div class="study-action-form" data-part="format-review" hidden>
         <div class="study-format-review-heading"><strong>整理预览</strong><span data-part="format-scope"></span></div>
-        <div class="study-diff-legend"><ins>新增</ins><del>删除</del></div>
-        <pre class="study-format-diff" data-part="formatted" role="region" aria-label="整理预览" tabindex="0"></pre>
-        <div class="study-form-buttons">
-          <button type="button" class="study-plain-button" data-part="discard-format">取消</button>
-          <button type="button" class="study-primary-button" data-part="apply-format">应用整理</button>
+        <div class="study-format-review-actions" data-part="sidebar-verdict">
+          <button type="button" class="study-expand-preview" data-part="expand-preview" aria-expanded="false">展开预览</button>
+          <div class="study-form-buttons" data-part="format-verdict">
+            <button type="button" class="study-plain-button" data-part="discard-format">放弃整理</button>
+            <button type="button" class="study-primary-button" data-part="apply-format">应用整理</button>
+          </div>
         </div>
       </div>
       <div class="study-action-form" data-part="diagram-ready" hidden>
@@ -201,6 +225,7 @@ export async function mountStudyMarkdownEditor(
   const source = part<HTMLTextAreaElement>('source')
   const visualTab = part('visual-tab')
   const sourceTab = part('source-tab')
+  const documentControls = part('document-controls')
   const symbolButton = part<HTMLButtonElement>('symbols')
   const symbolPicker = part<HTMLFormElement>('symbol-picker')
   const symbolQuery = part<HTMLInputElement>('symbol-query')
@@ -225,17 +250,21 @@ export async function mountStudyMarkdownEditor(
   const generateButton = part<HTMLButtonElement>('generate')
   const formatReview = part('format-review')
   const formatScope = part('format-scope')
-  const formatted = part('formatted')
+  const formatPane = part('format-preview-pane')
+  const formatVerdict = part('format-verdict')
+  const expandPreview = part<HTMLButtonElement>('expand-preview')
   const diagramReady = part('diagram-ready')
   const status = part('status')
   const events = new AbortController()
   const eventOptions = { signal: events.signal }
+  const formatPreview = createFormatPreview(formatPane, eventOptions)
 
   let sourceMode = false
   let lastPublished = markdown
   let pending: AbortController | undefined
   let organizing: AbortController | undefined
-  let proposal: FormatProposal | undefined
+  let proposal: (FormatProposal & { originalMarkdown: string }) | undefined
+  let editingScroll: { element: Element; left: number; top: number }[] = []
   let generated: string | undefined
   let symbolChoices: MathChoice[] = []
   let displayedSuggestions: PrecedingSuggestion[] = []
@@ -366,6 +395,7 @@ export async function mountStudyMarkdownEditor(
   }
 
   function setMarkdown(value: string, { resetHistory = false, mermaidFolds: folds }: { resetHistory?: boolean; mermaidFolds?: readonly string[] } = {}) {
+    dismissFormat()
     references.close(view)
     mathCompletion.close()
     setSymbolPicker(false)
@@ -378,12 +408,17 @@ export async function mountStudyMarkdownEditor(
   }
 
   function focus() {
+    if (collapseFormatPreview(true)) return
     if (sourceMode) source.focus()
     else view.focus()
   }
 
   function setMode(showSource: boolean) {
-    if (showSource === sourceMode) return
+    const wasPreview = collapseFormatPreview()
+    if (showSource === sourceMode) {
+      if (wasPreview) focus()
+      return
+    }
     try {
       if (showSource) source.value = crepe.getMarkdown()
       else if (source.value !== crepe.getMarkdown()) replaceVisualMarkdown(source.value)
@@ -646,16 +681,84 @@ export async function mountStudyMarkdownEditor(
   }
 
   function dismissFormat() {
+    collapseFormatPreview()
     proposal = undefined
     formatReview.hidden = true
-    formatted.replaceChildren()
   }
 
   function previewFormat(proposed: FormatProposal, original: string, scope: string) {
-    proposal = proposed
-    showFormatDiff(formatted, original, proposed.after)
+    proposal = { ...proposed, originalMarkdown: original }
     formatScope.textContent = scope
     formatReview.hidden = false
+  }
+
+  function formatIsCurrent(proposed: FormatProposal) {
+    return proposed.before === getMarkdown() && (proposed.wholeDocument
+      || (proposed.sourceMode === sourceMode && (!proposed.doc || proposed.doc === view.state.doc)))
+  }
+
+  function formatDocuments({ before, after, range }: FormatProposal) {
+    const parse = crepe.editor.action((ctx) => ctx.get(parserCtx))
+    const original = sourceMode ? parse(before) : view.state.doc
+    const markdown = range && sourceMode ? before.slice(0, range.from) + after + before.slice(range.to) : after
+    const parsed = parse(markdown)
+    if (!original || !parsed) throw new Error('整理结果无法载入')
+    const result = range && !sourceMode
+      ? view.state.tr.replaceWith(range.from, range.to, parsed.content).doc : parsed
+    const hasReferences = before.includes('study-ref-') || after.includes('study-ref-')
+    if (hasReferences && !preservesReferences(original, result)) throw new Error('这次整理改动了引用的出处，原文已保留。')
+    return { before: original, after: result, replacement: parsed.content }
+  }
+
+  function openFormatPreview() {
+    if (!proposal || !formatPane.hidden) return
+    if (!formatIsCurrent(proposal)) {
+      dismissFormat()
+      notify('笔记已有新编辑，请重新整理。')
+      return
+    }
+    try {
+      const documents = formatDocuments(proposal)
+      const renderCode = crepe.editor.action((ctx) => ctx.get(codeBlockConfig.key).renderPreview)
+      const scrollTargets = new Set<Element>()
+      if (root.ownerDocument.scrollingElement) scrollTargets.add(root.ownerDocument.scrollingElement)
+      for (let parent = formatPane.parentElement; parent; parent = parent.parentElement) scrollTargets.add(parent)
+      editingScroll = Array.from(scrollTargets, (element) => ({ element, left: element.scrollLeft, top: element.scrollTop }))
+      references.close(view)
+      mathCompletion.close()
+      modelReview.cancel(view)
+      setSymbolPicker(false)
+      documentControls.hidden = visual.hidden = source.hidden = toolbar.hidden = true
+      expandPreview.hidden = true
+      expandPreview.setAttribute('aria-expanded', 'true')
+      part('preview-verdict').append(formatVerdict)
+      formatPreview.open({
+        before: documents.before, after: documents.after, renderCode,
+        originalMarkdown: proposal.originalMarkdown, formattedMarkdown: proposal.after,
+        mermaidFolds: getMermaidFolds(view.state),
+      })
+    } catch (error) {
+      collapseFormatPreview(true)
+      notify(error instanceof Error ? error.message : '整理结果无法载入预览，请重试。', true)
+    }
+  }
+
+  function collapseFormatPreview(returnToEditing = false) {
+    if (formatPane.hidden) return false
+    formatPreview.close()
+    documentControls.hidden = false
+    visual.hidden = toolbar.hidden = sourceMode
+    source.hidden = !sourceMode
+    expandPreview.hidden = false
+    expandPreview.setAttribute('aria-expanded', 'false')
+    part('sidebar-verdict').append(formatVerdict)
+    if (returnToEditing) {
+      if (sourceMode) source.focus({ preventScroll: true })
+      else view.focus()
+    }
+    for (const { element, left, top } of editingScroll) element.scrollTo({ left, top, behavior: 'instant' })
+    editingScroll = []
+    return true
   }
 
   function dismissDiagram() {
@@ -837,7 +940,7 @@ export async function mountStudyMarkdownEditor(
       previewFormat({ before, after, sourceMode, wholeDocument: true }, before,
         changes.length ? '全文 · ' + changes.length + ' 处章节调整' : '整篇笔记')
       notify('')
-      if (focusPreview) formatted.focus({ preventScroll: true })
+      if (focusPreview) expandPreview.focus({ preventScroll: true })
       activity?.finish('success', '全文整理预览待确认')
     } catch (error) {
       const cancelled = controller.signal.aborted
@@ -984,37 +1087,32 @@ export async function mountStudyMarkdownEditor(
     event.preventDefault()
     closeOrganize.click()
   }, eventOptions)
-  part('discard-format').addEventListener('click', dismissFormat, eventOptions)
+  expandPreview.addEventListener('click', openFormatPreview, eventOptions)
+  part('close-preview').addEventListener('click', () => collapseFormatPreview(true), eventOptions)
+  formatPane.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || event.isComposing) return
+    event.preventDefault()
+    collapseFormatPreview(true)
+  }, eventOptions)
+  part('discard-format').addEventListener('click', () => {
+    dismissFormat()
+    focus()
+  }, eventOptions)
   part('apply-format').addEventListener('click', () => {
     if (!proposal) return
-    const { before, after, range, doc, sourceMode: initialSourceMode, wholeDocument } = proposal
-    if (before !== getMarkdown() || (!wholeDocument && (initialSourceMode !== sourceMode || (doc && doc !== view.state.doc)))) {
+    const { after, range, wholeDocument } = proposal
+    if (!formatIsCurrent(proposal)) {
       dismissFormat()
       notify('笔记已有新编辑，请重新整理。')
       return
     }
     try {
-      const parse = crepe.editor.action((ctx) => ctx.get(parserCtx))
-      const checkReferences = before.includes('study-ref-') || after.includes('study-ref-')
-      const canApply = (previous: ProseNode, next: ProseNode) => {
-        if (preservesReferences(previous, next)) return true
-        notify('这次整理改动了引用的出处，原文已保留。', true)
-        return false
-      }
-      let formattedDoc: ProseNode | null = null
-      if (checkReferences && (!range || sourceMode)) {
-        const original = sourceMode ? parse(before) : view.state.doc
-        const formattedMarkdown = range ? before.slice(0, range.from) + after + before.slice(range.to) : after
-        formattedDoc = parse(formattedMarkdown)
-        if (!original || !formattedDoc) throw new Error('整理结果无法载入')
-        if (!canApply(original, formattedDoc)) return
-      }
+      const documents = formatDocuments(proposal)
+      collapseFormatPreview()
       if (wholeDocument && !sourceMode) {
-        formattedDoc ??= parse(after)
-        if (!formattedDoc) throw new Error('整理结果无法载入')
         const { state } = view
         const folds = getMermaidFolds(state)
-        const tr = closeHistory(state.tr).replaceWith(0, state.doc.content.size, formattedDoc.content)
+        const tr = closeHistory(state.tr).replaceWith(0, state.doc.content.size, documents.after.content)
         view.dispatch(tr)
         view.dispatch(closeHistory(view.state.tr))
         restoreMermaidFolds(view, folds)
@@ -1024,18 +1122,15 @@ export async function mountStudyMarkdownEditor(
         source.setRangeText(after, range.from, range.to, 'end')
         publish(source.value)
       } else {
-        const parsed = parse(after)
-        if (!parsed) throw new Error('整理结果无法载入')
-        const tr = closeHistory(view.state.tr).replaceWith(range.from, range.to, parsed.content)
-        if (checkReferences && !canApply(view.state.doc, tr.doc)) return
+        const tr = closeHistory(view.state.tr).replaceWith(range.from, range.to, documents.replacement)
         view.dispatch(tr.scrollIntoView())
         publish(getMarkdown())
       }
       dismissFormat()
       notify('已应用整理。')
       focus()
-    } catch {
-      notify('整理结果无法载入，请重试。', true)
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '整理结果无法载入，请重试。', true)
     }
   }, eventOptions)
   diagramButton.addEventListener('click', () => {
