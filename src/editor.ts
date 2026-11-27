@@ -28,10 +28,10 @@ import { earlierText, inlineAssistant, suggestionKey } from './inline-assistant.
 import { createMathCompletion, insertVisualMath } from './math-completion.ts'
 import { searchMathSymbols, type MathChoice } from './math-symbols.ts'
 import { mermaidCodePreview, validateFlowchart } from './mermaid.ts'
-import { mermaidFold } from './mermaid-fold.ts'
+import { createMermaidFold, getMermaidFolds, restoreMermaidFolds } from './mermaid-fold.ts'
 import { createModelReview } from './model-review.ts'
 import { canPlaceReference, preservesReferences, referenceBoundary, referenceLink, referenceMarkdown } from './note-reference-model.ts'
-import { createNoteReferences } from './note-references.ts'
+import { createNoteReferences, upgradeReferenceLabels } from './note-references.ts'
 import {
   precedingReview, precedingReviewKey, precedingSuggestions, samePrecedingSuggestion, samePrecedingTarget,
   type FormulaSuggestion, type PrecedingReviewUpdate, type PrecedingSuggestion,
@@ -39,14 +39,17 @@ import {
 
 export interface StudyMarkdownEditorOptions {
   markdown?: string
+  mermaidFolds?: readonly string[]
   assistant?: MarkdownAssistant
   onChange?: (markdown: string) => void
+  onMermaidFoldChange?: () => void
   observeActivity?: ObserveActivity
 }
 
 export interface StudyMarkdownEditor {
   getMarkdown(): string
-  setMarkdown(markdown: string, options?: { resetHistory?: boolean }): void
+  getMermaidFolds(): string[]
+  setMarkdown(markdown: string, options?: { resetHistory?: boolean; mermaidFolds?: readonly string[] }): void
   setAssistant(assistant: MarkdownAssistant): void
   focus(): void
   destroy(): Promise<void>
@@ -71,6 +74,7 @@ const layout = `
       <header class="study-document-header">
         <span class="study-document-label">当前笔记</span>
         <div class="study-document-controls">
+          <button type="button" class="study-mermaid-collapse" data-part="collapse-diagrams" hidden>全部收起流程图</button>
           <button type="button" class="study-reference-toggle" data-part="references" aria-expanded="false" title="在正文输入 @，或点此插入引用">插入引用</button>
           <button type="button" class="study-symbol-toggle" data-part="symbols" aria-expanded="false" title="在正文输入 #M 搜索数学符号">数学符号</button>
           <div class="study-view-switch" role="group" aria-label="编辑模式">
@@ -168,7 +172,10 @@ const layout = `
 
 export async function mountStudyMarkdownEditor(
   root: HTMLElement,
-  { markdown = '', assistant = createLocalMarkdownAssistant(), onChange, observeActivity }: StudyMarkdownEditorOptions = {},
+  {
+    markdown = '', mermaidFolds = [], assistant = createLocalMarkdownAssistant(), onChange,
+    onMermaidFoldChange, observeActivity,
+  }: StudyMarkdownEditorOptions = {},
 ): Promise<StudyMarkdownEditor> {
   root.innerHTML = layout
   const part = <T extends HTMLElement>(name: string) => root.querySelector<T>(`[data-part="${name}"]`)!
@@ -213,6 +220,7 @@ export async function mountStudyMarkdownEditor(
   let applyingModelSuggestion = false
   const mathCompletion = createMathCompletion(visual, () => !sourceMode)
   const references = createNoteReferences(visual, referenceButton, () => !sourceMode)
+  const mermaidFold = createMermaidFold(part<HTMLButtonElement>('collapse-diagrams'), () => !sourceMode, () => onMermaidFoldChange?.())
   const inputMenuActive = (editorView: EditorView) => references.active() || mathCompletion.active(editorView)
 
   function isReviewTarget(target: EventTarget | null) {
@@ -261,7 +269,16 @@ export async function mountStudyMarkdownEditor(
       advancedGroup: { label: '插入', codeBlock: { label: '代码块' }, table: { label: '表格' }, math: { label: '块公式' } },
     })
     .addFeature(placeholder, { text: '开始写笔记，或输入 / 插入格式…', mode: 'doc' })
-    .addFeature(selectionToolbar)
+    .addFeature(selectionToolbar, {
+      buildToolbar(builder) {
+        builder.getGroup('function').addItem('study-reference', {
+          icon: '@',
+          label: '插入引用',
+          active: () => false,
+          onRun: (ctx) => references.openFromToolbar(ctx.get(editorViewCtx)),
+        })
+      },
+    })
     .addFeature(codeMirror, {
       languages,
       renderPreview: mermaidCodePreview,
@@ -282,7 +299,7 @@ export async function mountStudyMarkdownEditor(
     }))
     ctx.update(remarkStringifyOptionsCtx, (previous) => ({ ...previous, bullet: '-' as const, fence: '`' as const }))
   }).use(referenceMarkdown).use(referenceBoundary).use(referenceLink).use(references.plugin)
-    .use(mermaidFold).use(mathCompletion.plugin).use(precedingReview(refreshPreceding, (editorView) => {
+    .use(mermaidFold.plugin).use(mathCompletion.plugin).use(precedingReview(refreshPreceding, (editorView) => {
     if (applyingModelSuggestion) modelReview.cancel(editorView)
     else modelReview.schedule(editorView)
   })).use(inlineAssistant({
@@ -312,20 +329,26 @@ export async function mountStudyMarkdownEditor(
     throw error
   }
   const view = crepe.editor.action((ctx) => ctx.get(editorViewCtx))
+  restoreMermaidFolds(view, mermaidFolds)
+  if (upgradeReferenceLabels(view)) publish(crepe.getMarkdown())
 
   function getMarkdown() {
     return sourceMode ? source.value : crepe.getMarkdown()
   }
 
-  function setMarkdown(value: string, { resetHistory = false } = {}) {
+  function replaceVisualMarkdown(value: string, resetHistory = false, folds: readonly string[] = resetHistory ? [] : getMermaidFolds(view.state)) {
+    crepe.editor.action(replaceAll(value, resetHistory))
+    restoreMermaidFolds(view, folds)
+    upgradeReferenceLabels(view)
+  }
+
+  function setMarkdown(value: string, { resetHistory = false, mermaidFolds: folds }: { resetHistory?: boolean; mermaidFolds?: readonly string[] } = {}) {
     references.close(view)
     mathCompletion.close()
     setSymbolPicker(false)
     closePreceding()
-    if (resetHistory) {
-      crepe.editor.action(replaceAll(value, true))
-      resetAssistantActions()
-    } else if (!sourceMode) crepe.editor.action(replaceAll(value))
+    if (resetHistory || !sourceMode) replaceVisualMarkdown(value, resetHistory, folds)
+    if (resetHistory) resetAssistantActions()
     modelReview.reset(view)
     if (sourceMode) source.value = value
     publish(getMarkdown())
@@ -340,7 +363,7 @@ export async function mountStudyMarkdownEditor(
     if (showSource === sourceMode) return
     try {
       if (showSource) source.value = crepe.getMarkdown()
-      else if (source.value !== crepe.getMarkdown()) crepe.editor.action(replaceAll(source.value))
+      else if (source.value !== crepe.getMarkdown()) replaceVisualMarkdown(source.value)
     } catch {
       notify('这段源码无法载入可视编辑，可以在这里继续修改。', true)
       return
@@ -354,6 +377,7 @@ export async function mountStudyMarkdownEditor(
     refreshPreceding(view.state)
     visual.hidden = showSource
     toolbar.hidden = showSource
+    mermaidFold.updateButton(view)
     referenceButton.hidden = showSource
     referenceButton.disabled = !canPlaceReference(view.state.doc, view.state.selection.to)
     source.hidden = !showSource
@@ -885,6 +909,7 @@ export async function mountStudyMarkdownEditor(
 
   return {
     getMarkdown,
+    getMermaidFolds: () => getMermaidFolds(view.state),
     setMarkdown,
     setAssistant(next) {
       if (assistant === next) return

@@ -53,7 +53,7 @@
 
 .study-document-label { font-weight: 650; }
 .study-document-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; }
-.study-document-controls :is(.study-symbol-toggle, .study-reference-toggle) {
+.study-document-controls :is(.study-symbol-toggle, .study-reference-toggle, .study-mermaid-collapse) {
   border: 1px solid var(--study-line);
   border-radius: 7px;
   background: white;
@@ -61,11 +61,11 @@
   font-size: 12px;
   font-weight: 600;
 }
-:is(.study-symbol-toggle, .study-reference-toggle):is(:hover, [aria-expanded="true"]) {
+:is(.study-symbol-toggle, .study-reference-toggle, .study-mermaid-collapse):is(:hover, [aria-expanded="true"]) {
   background: var(--study-accent-light);
   color: var(--study-accent);
 }
-.study-document-controls .study-reference-toggle:disabled { cursor: default; }
+.study-document-controls :is(.study-reference-toggle, .study-mermaid-collapse):disabled { cursor: default; }
 .study-view-switch {
   display: flex;
   gap: 2px;
@@ -188,6 +188,11 @@
 }
 .study-editor-workspace .milkdown .ProseMirror .study-reference-link:is(:hover, :focus-visible) { text-decoration: underline; }
 .study-reference-highlight { border-radius: 3px; background: #fff0af; }
+.study-editor-workspace .milkdown-toolbar [data-toolbar-item="study-reference"] {
+  color: var(--study-accent);
+  font-size: 19px;
+  font-weight: 650;
+}
 
 .study-math-dialog {
   position: fixed;

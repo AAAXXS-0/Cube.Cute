@@ -36,6 +36,7 @@ const errorMessage = document.querySelector<HTMLElement>('#demo-error')!
 interface Draft {
   name: string
   markdown: string
+  mermaidFolds?: string[]
 }
 
 interface Drafts {
@@ -64,9 +65,11 @@ async function start() {
   const drafts = loadDrafts()
   const modelSettings = await prepareModelSettings()
   const current = () => drafts.notes[drafts.active]
+  let readMermaidFolds = () => current().mermaidFolds ?? []
 
   function saveDraft(markdown: string) {
     current().markdown = markdown
+    current().mermaidFolds = readMermaidFolds()
     const option = draftSelect.options[drafts.active]
     if (option) option.text = noteTitle(current())
     try {
@@ -81,10 +84,13 @@ async function start() {
 
   const editor = await mountStudyMarkdownEditor(editorRoot, {
     markdown: current().markdown,
+    mermaidFolds: current().mermaidFolds,
     assistant: modelSettings.assistant,
     onChange: saveDraft,
+    onMermaidFoldChange: () => saveDraft(editor.getMarkdown()),
     observeActivity: recordActivity,
   })
+  readMermaidFolds = editor.getMermaidFolds
   modelSettings.onChange(editor.setAssistant)
 
   function showError(message: string) {
@@ -100,10 +106,11 @@ async function start() {
   function selectDraft(index: number) {
     if (index === drafts.active || !drafts.notes[index]) return
     current().markdown = editor.getMarkdown()
+    current().mermaidFolds = readMermaidFolds()
     const previous = drafts.active
     drafts.active = index
     try {
-      editor.setMarkdown(current().markdown, { resetHistory: true })
+      editor.setMarkdown(current().markdown, { resetHistory: true, mermaidFolds: current().mermaidFolds })
     } catch (error) {
       drafts.active = previous
       draftSelect.selectedIndex = previous

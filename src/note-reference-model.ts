@@ -8,6 +8,8 @@ const idPattern = /^study-ref-[a-f0-9]{24}$/
 const startPattern = /^<wbr id="(study-ref-[a-f0-9]{24})"\s*\/?>$/
 const endPattern = /^<!--\s*study-ref-end:(study-ref-[a-f0-9]{24})\s*-->$/
 const sentences = new Intl.Segmenter(undefined, { granularity: 'sentence' })
+const characters = new Intl.Segmenter()
+const labelLength = 6
 
 const boundaryName = 'study_reference_boundary'
 const linkName = 'study_reference_link'
@@ -84,7 +86,7 @@ export const referenceLink = $nodeSchema(linkName, () => ({
   inline: true,
   atom: true,
   selectable: false,
-  attrs: { id: {}, label: { default: '@原句' } },
+  attrs: { id: {}, label: { default: '@引用' } },
   toDOM: ({ attrs }) => ['a', {
     class: 'study-reference-link',
     'data-reference-link': attrs.id, href: '#' + attrs.id, contenteditable: 'false',
@@ -93,7 +95,7 @@ export const referenceLink = $nodeSchema(linkName, () => ({
     tag: 'a[data-reference-link]',
     getAttrs(dom) {
       if (!(dom instanceof HTMLElement) || !validId(dom.dataset.referenceLink)) return false
-      return { id: dom.dataset.referenceLink, label: dom.textContent || '@原句' }
+      return { id: dom.dataset.referenceLink, label: dom.textContent || '@引用' }
     },
   }],
   parseMarkdown: {
@@ -135,12 +137,20 @@ export function sourceRange(doc: Node, { from, to }: ReferenceRange): ReferenceR
   return { from: first, to: first + text.length }
 }
 
-function excerpt(doc: Node, { from, to }: ReferenceRange) {
+function excerpt(doc: Node, { from, to }: ReferenceRange, mathLabel?: string) {
   return doc.textBetween(from, to, '', (child) => {
-    if (child.type.name === 'math_inline') return '$' + child.attrs.value + '$'
+    if (child.type.name === 'math_inline') return mathLabel ?? '$' + child.attrs.value + '$'
     if (child.type.name === 'image') return child.attrs.alt || '图片'
     return isReferenceNode(child) ? '' : ' '
   }).replace(/\s+/g, ' ').trim()
+}
+
+export function referenceLabel(doc: Node, range: ReferenceRange) {
+  const text = excerpt(doc, range, '公式')
+  const letters = Array.from(characters.segment(text), ({ segment }) => segment)
+  if (!letters.length) return '@引用'
+  const prefix = letters.slice(0, labelLength).join('').trimEnd()
+  return '@' + prefix + (letters.length > labelLength ? '...' : '')
 }
 
 const referenceLimit = 12

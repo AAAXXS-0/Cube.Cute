@@ -4,7 +4,7 @@ import { Plugin, PluginKey, TextSelection, type EditorState } from '@milkdown/ki
 import { Decoration, DecorationSet, type EditorView } from '@milkdown/kit/prose/view'
 import { $prose } from '@milkdown/kit/utils'
 import {
-  canPlaceReference, referenceBoundary, referenceCandidates, referenceId, referenceLink, referenceSources,
+  canPlaceReference, referenceBoundary, referenceCandidates, referenceId, referenceLabel, referenceLink, referenceSources,
   removeCopiedAnchors, sourceRange, type ReferenceCandidate, type ReferenceRange,
 } from './note-reference-model.ts'
 
@@ -20,6 +20,22 @@ interface OpenLink { element: HTMLAnchorElement; source?: ReferenceRange }
 const highlightKey = new PluginKey<DecorationSet>('study-reference-highlight')
 const inlineQuery = /[@＠]([^@＠#＃\uFFFC\n\r。！？；，、：]{0,60})$/u
 let nextOptionsId = 0
+
+export function upgradeReferenceLabels(view: EditorView) {
+  const { state } = view
+  const tr = state.tr
+  let sources: ReturnType<typeof referenceSources> | undefined
+  state.doc.descendants((node, pos) => {
+    if (node.type.name !== referenceLink.node.id || node.attrs.label !== '@原句') return
+    sources ??= referenceSources(state.doc)
+    const range = sources.get(node.attrs.id)
+    const label = range ? referenceLabel(state.doc, range) : '@出处缺失'
+    tr.setNodeAttribute(pos, 'label', label)
+  })
+  if (!tr.docChanged) return false
+  view.dispatch(tr.setMeta('addToHistory', false))
+  return true
+}
 
 function queryAtCursor(state: EditorState): Query | undefined {
   const { doc, selection } = state
@@ -186,7 +202,9 @@ export function createNoteReferences(host: HTMLElement, toggle: HTMLButtonElemen
     if (session?.mode === 'search') { cancel(view); return }
     closeMenu()
     closeReader()
-    const { doc, selection: { to } } = view.state
+    const { doc, selection } = view.state
+    const { to } = selection
+    if (!selection.empty) view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, to)))
     session = { mode: 'search', doc, insertion: { from: to, to }, keyword: '' }
     input.value = ''
     toggle.setAttribute('aria-expanded', 'true')
@@ -228,7 +246,7 @@ export function createNoteReferences(host: HTMLElement, toggle: HTMLButtonElemen
     }
     const at = tr.mapping.map(from, from === range.from ? -1 : 1)
     const until = from === to ? at : tr.mapping.map(to, -1)
-    const link = state.schema.nodes[referenceLink.node.id].create({ id: target.id })
+    const link = state.schema.nodes[referenceLink.node.id].create({ id: target.id, label: referenceLabel(state.doc, range) })
     tr.replaceWith(at, until, link)
     tr.setSelection(TextSelection.create(tr.doc, at + link.nodeSize))
     view.dispatch(tr.scrollIntoView())
@@ -450,5 +468,5 @@ export function createNoteReferences(host: HTMLElement, toggle: HTMLButtonElemen
     },
   }))
 
-  return { plugin, close, active: () => !!session || !!reader }
+  return { plugin, close, openFromToolbar, active: () => !!session || !!reader }
 }
