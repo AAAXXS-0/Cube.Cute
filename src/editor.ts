@@ -18,6 +18,7 @@ import {
 import { closeHistory } from '@milkdown/kit/prose/history'
 import { DOMSerializer, type Node as ProseNode } from '@milkdown/kit/prose/model'
 import { Selection, TextSelection, type EditorState } from '@milkdown/kit/prose/state'
+import type { EditorView } from '@milkdown/kit/prose/view'
 import { callCommand, replaceAll } from '@milkdown/kit/utils'
 import './editor.css'
 import { createLocalMarkdownAssistant, fencedCode, type MarkdownAssistant } from './assistant.ts'
@@ -29,6 +30,8 @@ import { searchMathSymbols, type MathChoice } from './math-symbols.ts'
 import { mermaidCodePreview, validateFlowchart } from './mermaid.ts'
 import { mermaidFold } from './mermaid-fold.ts'
 import { createModelReview } from './model-review.ts'
+import { canPlaceReference, preservesReferences, referenceBoundary, referenceLink, referenceMarkdown } from './note-reference-model.ts'
+import { createNoteReferences } from './note-references.ts'
 import {
   precedingReview, precedingReviewKey, precedingSuggestions, samePrecedingSuggestion, samePrecedingTarget,
   type FormulaSuggestion, type PrecedingReviewUpdate, type PrecedingSuggestion,
@@ -68,6 +71,7 @@ const layout = `
       <header class="study-document-header">
         <span class="study-document-label">当前笔记</span>
         <div class="study-document-controls">
+          <button type="button" class="study-reference-toggle" data-part="references" aria-expanded="false" title="在正文输入 @，或点此插入引用">插入引用</button>
           <button type="button" class="study-symbol-toggle" data-part="symbols" aria-expanded="false" title="在正文输入 #M 搜索数学符号">数学符号</button>
           <div class="study-view-switch" role="group" aria-label="编辑模式">
             <button type="button" data-part="visual-tab" aria-pressed="true">可视编辑</button>
@@ -172,6 +176,7 @@ export async function mountStudyMarkdownEditor(
   const source = part<HTMLTextAreaElement>('source')
   const visualTab = part('visual-tab')
   const sourceTab = part('source-tab')
+  const referenceButton = part<HTMLButtonElement>('references')
   const symbolButton = part<HTMLButtonElement>('symbols')
   const symbolPicker = part<HTMLFormElement>('symbol-picker')
   const symbolQuery = part<HTMLInputElement>('symbol-query')
@@ -207,6 +212,8 @@ export async function mountStudyMarkdownEditor(
   let reviewProgress: 'idle' | 'checking' | 'error' = 'idle'
   let applyingModelSuggestion = false
   const mathCompletion = createMathCompletion(visual, () => !sourceMode)
+  const references = createNoteReferences(visual, referenceButton, () => !sourceMode)
+  const inputMenuActive = (editorView: EditorView) => references.active() || mathCompletion.active(editorView)
 
   function isReviewTarget(target: EventTarget | null) {
     return !precedingPanel.hidden && target instanceof Node
@@ -215,7 +222,7 @@ export async function mountStudyMarkdownEditor(
 
   const modelReview = createModelReview({
     assistant: () => assistant,
-    enabled: (editorView) => !sourceMode && !mathCompletion.active(editorView),
+    enabled: (editorView) => !sourceMode && !inputMenuActive(editorView),
     focused: (editorView) => editorView.hasFocus() || isReviewTarget(editorView.dom.ownerDocument.activeElement),
     onProgress(editorView, progress) {
       if (reviewProgress === progress) return
@@ -274,13 +281,14 @@ export async function mountStudyMarkdownEditor(
       attributes: { role: 'textbox', 'aria-multiline': 'true', 'aria-label': '可视笔记', spellcheck: 'false' },
     }))
     ctx.update(remarkStringifyOptionsCtx, (previous) => ({ ...previous, bullet: '-' as const, fence: '`' as const }))
-  }).use(mermaidFold).use(mathCompletion.plugin).use(precedingReview(refreshPreceding, (editorView) => {
+  }).use(referenceMarkdown).use(referenceBoundary).use(referenceLink).use(references.plugin)
+    .use(mermaidFold).use(mathCompletion.plugin).use(precedingReview(refreshPreceding, (editorView) => {
     if (applyingModelSuggestion) modelReview.cancel(editorView)
     else modelReview.schedule(editorView)
   })).use(inlineAssistant({
     assistant: () => assistant,
     completionEnabled: () => completion.checked && !sourceMode,
-    mathMenuActive: mathCompletion.active,
+    inputMenuActive,
     openPrecedingReview: () => openPreceding(true),
     isReviewTarget,
     observeActivity,
@@ -310,6 +318,7 @@ export async function mountStudyMarkdownEditor(
   }
 
   function setMarkdown(value: string, { resetHistory = false } = {}) {
+    references.close(view)
     mathCompletion.close()
     setSymbolPicker(false)
     closePreceding()
@@ -337,6 +346,7 @@ export async function mountStudyMarkdownEditor(
       return
     }
     sourceMode = showSource
+    references.close(view)
     mathCompletion.close()
     modelReview.cancel(view)
     setSymbolPicker(false)
@@ -344,6 +354,8 @@ export async function mountStudyMarkdownEditor(
     refreshPreceding(view.state)
     visual.hidden = showSource
     toolbar.hidden = showSource
+    referenceButton.hidden = showSource
+    referenceButton.disabled = !canPlaceReference(view.state.doc, view.state.selection.to)
     source.hidden = !showSource
     sourceTab.setAttribute('aria-pressed', String(showSource))
     visualTab.setAttribute('aria-pressed', String(!showSource))
@@ -811,14 +823,30 @@ export async function mountStudyMarkdownEditor(
       return
     }
     try {
+      const parse = crepe.editor.action((ctx) => ctx.get(parserCtx))
+      const checkReferences = before.includes('study-ref-') || after.includes('study-ref-')
+      const canApply = (previous: ProseNode, next: ProseNode) => {
+        if (preservesReferences(previous, next)) return true
+        notify('这次整理改动了引用的出处，原文已保留。', true)
+        return false
+      }
+      if (checkReferences && (!range || sourceMode)) {
+        const original = sourceMode ? parse(before) : view.state.doc
+        const formattedMarkdown = range ? before.slice(0, range.from) + after + before.slice(range.to) : after
+        const formattedDoc = parse(formattedMarkdown)
+        if (!original || !formattedDoc) throw new Error('整理结果无法载入')
+        if (!canApply(original, formattedDoc)) return
+      }
       if (!range) setMarkdown(after)
       else if (sourceMode) {
         source.setRangeText(after, range.from, range.to, 'end')
         publish(source.value)
       } else {
-        const parsed = crepe.editor.action((ctx) => ctx.get(parserCtx)(after))
+        const parsed = parse(after)
         if (!parsed) throw new Error('整理结果无法载入')
-        view.dispatch(closeHistory(view.state.tr).replaceWith(range.from, range.to, parsed.content).scrollIntoView())
+        const tr = closeHistory(view.state.tr).replaceWith(range.from, range.to, parsed.content)
+        if (checkReferences && !canApply(view.state.doc, tr.doc)) return
+        view.dispatch(tr.scrollIntoView())
         publish(getMarkdown())
       }
       dismissFormat()

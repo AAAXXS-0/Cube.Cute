@@ -3,6 +3,7 @@ import { Plugin, PluginKey, type EditorState } from '@milkdown/kit/prose/state'
 import type { EditorView } from '@milkdown/kit/prose/view'
 import { $prose } from '@milkdown/kit/utils'
 import { isMermaidBlock } from './mermaid.ts'
+import { isReferenceNode } from './note-reference-model.ts'
 
 interface ReviewRange {
   from: number
@@ -110,6 +111,7 @@ export function samePrecedingSuggestion(a: PrecedingSuggestion, b: PrecedingSugg
 }
 
 export function reviewLeafText(node: Node): string {
+  if (isReferenceNode(node)) return ''
   return node.type.name === 'math_inline' ? `$${node.attrs.value}$` : '\uFFFC'
 }
 

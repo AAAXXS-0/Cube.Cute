@@ -6,6 +6,7 @@ import { Decoration, DecorationSet, type EditorView } from '@milkdown/kit/prose/
 import { $prose } from '@milkdown/kit/utils'
 import type { MarkdownAssistant } from './assistant.ts'
 import type { ObserveActivity } from './diagnostics.ts'
+import { isReferenceNode } from './note-reference-model.ts'
 
 interface Suggestion {
   position: number
@@ -17,6 +18,7 @@ export const suggestionKey = new PluginKey<Suggestion | null>('study-markdown-co
 const completionDelayMs = 250
 
 function leafText(node: Node): string {
+  if (isReferenceNode(node)) return ''
   return node.type.name === 'math_inline' ? `$${node.attrs.value}$` : '\n'
 }
 
@@ -50,7 +52,7 @@ export function earlierText(doc: Node, before: number): string {
 interface InlineAssistantOptions {
   assistant: () => MarkdownAssistant
   completionEnabled: () => boolean
-  mathMenuActive: (view: EditorView) => boolean
+  inputMenuActive: (view: EditorView) => boolean
   openPrecedingReview: () => boolean
   isReviewTarget: (target: EventTarget | null) => boolean
   observeActivity?: ObserveActivity
@@ -66,7 +68,7 @@ export function inlineAssistant(options: InlineAssistantOptions) {
     let activeAssistant = options.assistant()
 
     function enabled(view: EditorView) {
-      return options.completionEnabled() && !options.mathMenuActive(view)
+      return options.completionEnabled() && !options.inputMenuActive(view)
     }
 
     function cancel() {
@@ -197,7 +199,7 @@ export function inlineAssistant(options: InlineAssistantOptions) {
             return false
           },
           keydown(view, event) {
-            if (event.isComposing || event.keyCode === 229 || view.composing || composing || options.mathMenuActive(view)) return false
+            if (event.isComposing || event.keyCode === 229 || view.composing || composing || options.inputMenuActive(view)) return false
             const suggestion = suggestionKey.getState(view.state)
             if (suggestion && event.key === 'Tab' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
               event.preventDefault()
