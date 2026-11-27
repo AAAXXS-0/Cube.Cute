@@ -86,12 +86,16 @@ export function insertVisualMath(view: EditorView, { glyph, latex }: Pick<MathCh
 
 export function createMathCompletion(host: HTMLElement, enabled: () => boolean) {
   const doc = host.ownerDocument
+  const dialog = doc.createElement('dialog')
   const palette = doc.createElement('div')
   const forms = doc.createElement('div')
   const listId = `study-math-options-${++nextMenuId}`
+  dialog.className = 'study-math-dialog'
+  dialog.setAttribute('aria-label', '数学公式编辑')
   palette.className = 'study-math-popup study-math-palette'
   forms.className = 'study-math-popup study-math-forms'
   palette.hidden = forms.hidden = true
+  dialog.append(forms)
 
   let target: MathTarget | undefined
   let dismissed: MathTarget | undefined
@@ -111,12 +115,19 @@ export function createMathCompletion(host: HTMLElement, enabled: () => boolean) 
     list = undefined
   }
 
+  function dismissPalette() {
+    dismissed = target
+    closePalette()
+  }
+
   function close() {
     closePalette()
     session = undefined
     fieldComposing = false
     forms.hidden = true
     forms.replaceChildren()
+    if (dialog.open) dialog.close()
+    if (palette.parentElement === dialog) host.append(palette)
   }
 
   function place(popup: HTMLElement, anchor: { left: number; top: number; bottom: number }) {
@@ -206,14 +217,19 @@ export function createMathCompletion(host: HTMLElement, enabled: () => boolean) 
     if (!session) return
     closePalette()
     const previous = activeLayer()
-    const form = createMathForm(doc, view.state.schema, label, content, !!session.original && !parent)
+    const form = createMathForm(doc, view.state.schema, label, content, { editing: !!session.original && !parent, nested: !!parent })
     const layer = { form, parent }
     if (previous) previous.form.element.hidden = true
     session.layers.push(layer)
     forms.append(form.element)
     forms.hidden = false
     form.submit.addEventListener('click', () => submitLayer(view))
+    form.cancel.addEventListener('click', () => cancelLayer(view))
     form.render()
+    if (!dialog.open) {
+      dialog.append(palette)
+      dialog.showModal()
+    }
     placePopups(view)
     form.focus()
   }
@@ -312,8 +328,7 @@ export function createMathCompletion(host: HTMLElement, enabled: () => boolean) 
     if (!target || palette.hidden) return false
     if (event.key === 'Escape') {
       event.preventDefault()
-      dismissed = target
-      closePalette()
+      dismissPalette()
       return true
     }
     if (!choices.length) return false
@@ -377,12 +392,14 @@ export function createMathCompletion(host: HTMLElement, enabled: () => boolean) 
         const choice = button && choices[Number(button.dataset.mathOption)]
         if (choice) choose(view, choice)
       }, options)
-      forms.addEventListener('focusout', (event) => {
-        const next = event.relatedTarget
-        if (next instanceof Node && (forms.contains(next) || palette.contains(next))) return
-        window.setTimeout(() => {
-          if (session && !forms.contains(doc.activeElement) && !palette.contains(doc.activeElement)) close()
-        }, 0)
+      dialog.addEventListener('pointerdown', (event) => {
+        if (event.target === dialog) event.preventDefault()
+      }, options)
+      dialog.addEventListener('cancel', (event) => {
+        event.preventDefault()
+        if (fieldComposing || view.composing) return
+        if (target) dismissPalette()
+        else cancelLayer(view)
       }, options)
       forms.addEventListener('focusin', (event) => syncField(event.target), options)
       forms.addEventListener('click', (event) => {
@@ -399,14 +416,14 @@ export function createMathCompletion(host: HTMLElement, enabled: () => boolean) 
         if (fieldComposing || composing(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
         if (paletteKey(view, event)) return
         if (event.key === 'Escape') { event.preventDefault(); cancelLayer(view) }
-        else if (event.key === 'Enter' && !(event.target instanceof HTMLSelectElement) && !target) {
+        else if (event.key === 'Enter' && event.target instanceof HTMLInputElement && !target) {
           event.preventDefault()
           submitLayer(view)
         }
       }, options)
       window.addEventListener('resize', () => placePopups(view), options)
       window.addEventListener('scroll', () => placePopups(view), { ...options, capture: true, passive: true })
-      host.append(forms, palette)
+      host.append(dialog, palette)
       return {
         update(editorView, previous) {
           if (editorView.state.doc !== previous.doc) dismissed = undefined
@@ -415,7 +432,7 @@ export function createMathCompletion(host: HTMLElement, enabled: () => boolean) 
         destroy() {
           events.abort()
           close()
-          forms.remove()
+          dialog.remove()
           palette.remove()
           dismissed = undefined
         },

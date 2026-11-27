@@ -112,6 +112,21 @@
 .study-symbol-results button:hover { background: var(--study-accent-light); color: var(--study-accent); }
 .study-symbol-glyph { min-width: 14px; color: var(--study-accent); font-size: 15px; text-align: center; }
 
+.study-math-dialog {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+.study-math-dialog::backdrop { background: #25213d18; }
 .study-math-popup {
   position: fixed;
   z-index: 30;
@@ -169,7 +184,10 @@
 .study-math-template-preview { min-height: 30px; max-width: 100%; overflow: auto; padding: 6px; text-align: center; }
 .study-math-template .study-math-template-preview .katex-error { overflow-wrap: anywhere; }
 .study-math-template p { margin: 0; }
-.study-math-template > button { justify-self: end; padding: 4px 9px; border: 0; border-radius: 5px; color: white; background: var(--study-accent); font-size: 12px; }
+.study-math-form-actions { display: flex; justify-content: flex-end; gap: 7px; }
+.study-math-form-actions button { padding: 4px 9px; border: 0; border-radius: 5px; background: transparent; color: var(--study-muted); font-size: 12px; }
+.study-math-form-actions button:first-child:hover { background: var(--study-accent-light); }
+.study-math-form-actions button:last-child { background: var(--study-accent); color: white; }
 
 .study-format-toolbar {
   display: flex;

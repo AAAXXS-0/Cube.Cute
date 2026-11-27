@@ -118,7 +118,9 @@ function matrixFields(doc: Document, matrix: MathMatrix): MathFormFields {
   }
 }
 
-export function createMathForm(doc: Document, schema: Schema, label: string, content: MathFormContent, editing: boolean) {
+export function createMathForm(doc: Document, schema: Schema, label: string, content: MathFormContent,
+  { editing, nested }: { editing: boolean; nested: boolean },
+) {
   const fields = 'matrix' in content ? matrixFields(doc, content.matrix)
     : 'expression' in content ? expressionFields(doc, content.expression)
     : templateFields(doc, content.fields)
@@ -130,10 +132,16 @@ export function createMathForm(doc: Document, schema: Schema, label: string, con
   const preview = doc.createElement('div')
   preview.className = 'study-math-template-preview'
   const help = doc.createElement('p')
+  const actions = doc.createElement('div')
+  actions.className = 'study-math-form-actions'
+  const cancel = doc.createElement('button')
+  cancel.type = 'button'
+  cancel.textContent = nested ? '返回' : '取消'
   const submit = doc.createElement('button')
   submit.type = 'button'
   submit.textContent = editing ? '保存公式' : '插入公式'
-  form.append(title, fields.element, preview, help, submit)
+  actions.append(cancel, submit)
+  form.append(title, fields.element, preview, help, actions)
   form.addEventListener('submit', (event) => event.preventDefault())
   const serializer = DOMSerializer.fromSchema(schema)
 
@@ -150,5 +158,5 @@ export function createMathForm(doc: Document, schema: Schema, label: string, con
     return valid ? latex : undefined
   }
 
-  return { element: form, focus: fields.focus, submit, render }
+  return { element: form, focus: fields.focus, submit, cancel, render }
 }

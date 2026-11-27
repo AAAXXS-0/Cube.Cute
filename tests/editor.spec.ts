@@ -626,6 +626,32 @@ test('resizes a matrix, preserves drafted cells and reopens its grid', async ({ 
   expect(await source(page).inputValue()).toContain(String.raw`$\begin{pmatrix}∞&b\\c&d\\5&6\end{pmatrix}$`)
 })
 
+test('keeps a formula draft after clicking outside and restores the last saved formula on cancel', async ({ page }) => {
+  await openDraft(page, String.raw`算式 $\frac{2}{3}$`)
+  await visualTab(page).click()
+  const outside = (await sourceTab(page).boundingBox())!
+  const formula = visual(page).locator('[data-type="math_inline"]')
+  await formula.click()
+  const dialog = page.getByRole('dialog', { name: '数学公式编辑' })
+  const expression = dialog.getByLabel('表达式')
+  const draft = String.raw`\frac{x^2+1}{y_{n+1}}`
+  await expression.fill(draft)
+  await page.mouse.click(outside.x + outside.width / 2, outside.y + outside.height / 2)
+  await expect(expression).toHaveValue(draft)
+  await expect(expression).toBeFocused()
+  await page.keyboard.press('End')
+  await page.keyboard.insertText('+10')
+  await dialog.getByRole('button', { name: '保存公式' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(formula).toHaveAttribute('data-value', draft + '+10')
+
+  await formula.click()
+  await expression.fill('a')
+  await dialog.getByRole('button', { name: '取消', exact: true }).press('Enter')
+  await expect(dialog).toBeHidden()
+  await expect(formula).toHaveAttribute('data-value', draft + '+10')
+})
+
 test('adds a fraction to an existing formula from the keyboard and saves one expression', async ({ page }) => {
   await openDraft(page, String.raw`算式 $\nabla^2$`)
   await visualTab(page).click()
