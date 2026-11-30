@@ -42,7 +42,6 @@ body { min-width: 300px; margin: 0; }
   .demo-brand, .demo-file-actions { gap: 6px; }
   .demo-brand h1 { font-size: 15px; }
   .demo-brand-icon { width: 28px; height: 28px; }
-  .demo-save-status { display: none; }
   .demo-file-actions select { max-width: 150px; }
   .demo-main { padding-top: 14px; }
 }

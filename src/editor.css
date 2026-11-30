@@ -92,6 +92,52 @@
   box-shadow: 0 1px 2px #27204410;
 }
 
+.study-note-outline {
+  position: sticky;
+  z-index: 5;
+  top: 0;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--study-line);
+  background: #fff;
+}
+.study-note-outline summary {
+  width: fit-content;
+  padding: 7px 6px;
+  color: var(--study-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.study-note-outline summary:is(:hover, :focus-visible), .study-note-outline[open] summary { color: var(--study-accent); }
+.study-note-outline nav {
+  position: absolute;
+  top: calc(100% + 5px);
+  inset-inline-start: 12px;
+  width: min(320px, calc(100% - 24px));
+  max-height: min(280px, 50vh);
+  overflow: auto;
+  padding: 5px;
+  border: 1px solid var(--study-line);
+  border-radius: 9px;
+  background: #fff;
+  box-shadow: 0 7px 22px #2821411c;
+}
+.study-note-outline ul { margin: 0; padding: 0; list-style: none; }
+.study-note-outline button {
+  display: block;
+  width: 100%;
+  padding: 5px 8px;
+  padding-inline-start: calc(8px + var(--outline-indent));
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  text-align: start;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.study-note-outline button:is(:hover, :focus-visible) { background: var(--study-accent-light); color: var(--study-accent); }
+.study-note-outline:not([hidden]) ~ .study-rich-editor .ProseMirror :is(h1, h2, h3, h4, h5, h6) { scroll-margin-top: 49px; }
+
 .study-symbol-picker { padding: 12px 16px; border-bottom: 1px solid var(--study-line); background: #fcfbfe; }
 .study-symbol-picker label { display: grid; gap: 5px; max-width: 320px; font-size: 12px; font-weight: 650; }
 .study-symbol-picker input {

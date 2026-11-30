@@ -4,10 +4,10 @@ import type { EditorView } from '@milkdown/kit/prose/view'
 import { $prose } from '@milkdown/kit/utils'
 import { isMermaidBlock } from './mermaid.ts'
 import { isReferenceNode } from './note-reference-model.ts'
+import type { ReviewRange } from './review-types.ts'
 
-interface ReviewRange {
-  from: number
-  to: number
+export interface ReviewedText extends ReviewRange {
+  text: string
 }
 
 interface SuggestionTarget extends ReviewRange {
@@ -25,11 +25,12 @@ export type PrecedingSuggestion = FormulaSuggestion
 interface ReviewState {
   ignored: PrecedingSuggestion[]
   model: PrecedingSuggestion[]
+  reviewed: ReviewedText[]
 }
 
 export type PrecedingReviewUpdate =
   | { type: 'ignore'; item: PrecedingSuggestion }
-  | { type: 'model'; ranges: ReviewRange[]; items: PrecedingSuggestion[] }
+  | { type: 'model'; reviewed: ReviewedText[]; items: PrecedingSuggestion[] }
   | { type: 'clear-model' }
 
 export const precedingReviewKey = new PluginKey<ReviewState>('study-preceding-review')
@@ -198,29 +199,39 @@ export function precedingReview(onChange: (state: EditorState) => void, onEdit: 
   return $prose(() => new Plugin<ReviewState>({
     key: precedingReviewKey,
     state: {
-      init: () => ({ ignored: [], model: [] }),
+      init: () => ({ ignored: [], model: [], reviewed: [] }),
       apply(tr, current) {
         const update: PrecedingReviewUpdate | undefined = tr.getMeta(precedingReviewKey)
         if (!tr.docChanged && !update) return current
-        function map(item: PrecedingSuggestion): PrecedingSuggestion[] {
+        function mapRange<T extends ReviewRange>(item: T): T | undefined {
           const from = tr.mapping.mapResult(item.from, 1)
           const to = tr.mapping.mapResult(item.to, -1)
-          if (from.deleted || to.deleted || from.pos >= to.pos) return []
-          const mapped = { ...item, from: from.pos, to: to.pos }
-          return matchesPrecedingSource(tr.doc, mapped) ? [mapped] : []
+          if (from.deleted || to.deleted || from.pos >= to.pos) return
+          return from.pos === item.from && to.pos === item.to ? item : { ...item, from: from.pos, to: to.pos }
         }
-        let { ignored, model } = current
+        function mapSuggestion(item: PrecedingSuggestion): PrecedingSuggestion[] {
+          const mapped = mapRange(item)
+          return mapped && matchesPrecedingSource(tr.doc, mapped) ? [mapped] : []
+        }
+        let { ignored, model, reviewed } = current
         if (tr.docChanged) {
-          ignored = ignored.flatMap(map)
-          model = model.flatMap(map)
+          ignored = ignored.flatMap(mapSuggestion)
+          model = model.flatMap(mapSuggestion)
+          reviewed = reviewed.flatMap((item) => mapRange(item) ?? [])
         }
         if (update?.type === 'ignore') ignored = [...ignored, update.item]
-        if (update?.type === 'clear-model') model = []
-        if (update?.type === 'model') {
-          model = model.filter((item) => !update.ranges.some(({ from, to }) => item.from >= from && item.to <= to))
-          model.push(...update.items)
+        if (update?.type === 'clear-model') {
+          model = []
+          reviewed = []
         }
-        return { ignored, model }
+        if (update?.type === 'model') {
+          model = model.filter((item) => !update.reviewed.some(({ from, to }) => item.from >= from && item.to <= to)
+            && !update.items.some((fresh) => samePrecedingTarget(item, fresh)))
+          model = [...model, ...update.items]
+          reviewed = reviewed.filter((item) => !update.reviewed.some(({ from, to }) => item.from < to && item.to > from))
+          reviewed.push(...update.reviewed)
+        }
+        return { ignored, model, reviewed }
       },
     },
     view(view) {

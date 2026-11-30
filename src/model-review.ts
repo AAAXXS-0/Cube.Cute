@@ -6,11 +6,13 @@ import { renderMermaidSvg, validateFlowchart } from './mermaid.ts'
 import {
   canInsertReviewDiagram, canRenderInlineLatex, matchesPrecedingSource, precedingReviewKey,
   recentReviewParagraphs, reviewLeafText, samePrecedingTarget,
-  type PrecedingReviewUpdate, type PrecedingSuggestion, type ReviewParagraph,
+  type PrecedingReviewUpdate, type PrecedingSuggestion, type ReviewedText, type ReviewParagraph,
 } from './preceding-review.ts'
 import { reviewBlockLimit, type ReviewBlock, type ReviewSuggestion } from './review-types.ts'
 
 const reviewDelayMs = 1200
+const reviewContextLength = 180
+const sentences = new Intl.Segmenter(undefined, { granularity: 'sentence' })
 
 interface InlinePiece {
   node: Node
@@ -23,27 +25,62 @@ interface ParagraphSnapshot extends ReviewParagraph {
   input: ReviewBlock
   pieces: InlinePiece[]
   clipped: number
+  reviewed: ReviewedText[]
 }
 
-function snapshotParagraph(doc: Node, paragraph: ReviewParagraph, target: boolean, id: number): ParagraphSnapshot | null {
+function rangeFromText(pieces: InlinePiece[], start: number, end: number) {
+  const first = pieces.find((piece) => piece.offset <= start && start < piece.end)
+  const last = pieces.find((piece) => piece.offset < end && end <= piece.end)
+  if (!first || !last || (!first.node.isText && start !== first.offset) || (!last.node.isText && end !== last.end)) return
+  const from = first.node.isText ? first.pos + start - first.offset : first.pos
+  const to = last.node.isText ? last.pos + end - last.offset : last.pos + last.node.nodeSize
+  return { first, last, from, to }
+}
+
+function snapshotParagraph(doc: Node, paragraph: ReviewParagraph, seen: ReviewedText[], id: number): ParagraphSnapshot | null {
   const { node, through, pos } = paragraph
   const pieces: InlinePiece[] = []
   let text = ''
+  let segmentation = ''
   node.forEach((child, offset) => {
     if (offset >= through) return
     const value = child.isText ? child.text!.slice(0, through - offset) : reviewLeafText(child)
     const end = text.length + value.length
     pieces.push({ node: child, pos: pos + 1 + offset, offset: text.length, end })
     text += value
+    // LaTeX punctuation is part of a formula, not a sentence boundary.
+    segmentation += child.isText ? value : 'x'.repeat(value.length)
   })
   let clipped = Math.max(0, text.length - reviewBlockLimit)
-  const cutPiece = pieces.find((piece) => !piece.node.isText && piece.offset < clipped && clipped < piece.end)
+  const atomAt = (offset: number) => pieces.find((piece) => !piece.node.isText && piece.offset < offset && offset < piece.end)
+  const cutPiece = atomAt(clipped)
   if (cutPiece) clipped = cutPiece.end
-  text = text.slice(clipped)
-  if (text.trim().length < 2) return null
+  if (text.slice(clipped).trim().length < 2) return null
 
-  const diagram = clipped === 0 && through === node.content.size && canInsertReviewDiagram(doc, pos + node.nodeSize)
-  return { ...paragraph, clipped, pieces, input: { id, text, target, diagram } }
+  const checked = seen.filter(({ from, to, text }) => from > pos && from < pos + 1 + through
+    && to < pos + node.nodeSize && doc.textBetween(from, to, '', reviewLeafText) === text)
+  const spans = []
+  for (const { segment, index } of sentences.segment(segmentation.slice(clipped))) {
+    const raw = text.slice(clipped + index, clipped + index + segment.length)
+    const start = clipped + index + raw.length - raw.trimStart().length
+    const end = clipped + index + raw.trimEnd().length
+    const range = rangeFromText(pieces, start, end)
+    if (start >= end || !range || checked.some(({ from, to }) => from <= range.from && to >= range.to)) continue
+    spans.push({ start, end, from: range.from, to: range.to, text: text.slice(start, end) })
+  }
+  const reviewed = spans.map(({ from, to, text }) => ({ from, to, text }))
+  const target = spans.length > 0
+  let end = text.length
+  if (checked.length) {
+    const start = Math.max(clipped, (spans[0]?.start ?? end) - reviewContextLength)
+    clipped = atomAt(start)?.offset ?? start
+    end = Math.min(end, (spans.at(-1)?.end ?? end) + reviewContextLength)
+    end = atomAt(end)?.end ?? end
+  }
+  const targets = checked.length && target ? spans.map(({ start, end }) => ({ from: start - clipped, to: end - clipped })) : undefined
+  const diagram = target && clipped === 0 && end === text.length && through === node.content.size
+    && canInsertReviewDiagram(doc, pos + node.nodeSize)
+  return { ...paragraph, clipped, pieces, reviewed, input: { id, text: text.slice(clipped, end), target, diagram, targets } }
 }
 
 async function prepareSuggestion(doc: Node, block: ParagraphSnapshot, suggestion: ReviewSuggestion): Promise<PrecedingSuggestion | undefined> {
@@ -63,28 +100,25 @@ async function prepareSuggestion(doc: Node, block: ParagraphSnapshot, suggestion
     }
   }
 
-  const start = match + block.clipped
-  const end = start + original.length
-  const first = block.pieces.find((piece) => piece.offset <= start && start < piece.end)
-  const last = block.pieces.find((piece) => piece.offset < end && end <= piece.end)
-  if (!first || !last) return
+  const matchEnd = match + original.length
+  if (block.input.targets && !block.input.targets.some(({ from, to }) => match < to && matchEnd > from)) return
+  const range = rangeFromText(block.pieces, match + block.clipped, matchEnd + block.clipped)
+  if (!range) return
+  const { first, last, from, to } = range
   if (suggestion.kind === 'formula') {
     const latex = suggestion.replacement
     if (/^\$|[\r\n]/.test(latex)) return
-    if (first === last && first.node.type.name === 'math_inline' && start === first.offset && end === first.end) {
+    if (first === last && first.node.type.name === 'math_inline') {
       const previous: string = first.node.attrs.value
       if (latex === previous || !canRenderInlineLatex(doc.type.schema, latex)) return
       return { ...base, kind: 'latex', from: first.pos, to: first.pos + first.node.nodeSize, text: previous, latex }
     }
-    if ((!first.node.isText && start !== first.offset) || (!last.node.isText && end !== last.end)
-      || !canRenderInlineLatex(doc.type.schema, latex)) return
-    const from = first.node.isText ? first.pos + start - first.offset : first.pos
-    const to = last.node.isText ? last.pos + end - last.offset : last.pos + last.node.nodeSize
+    if (!canRenderInlineLatex(doc.type.schema, latex)) return
     const item: PrecedingSuggestion = { ...base, kind: first === last ? 'formula' : 'equation', from, to, latex }
     return matchesPrecedingSource(doc, item) ? item : undefined
   }
   if (!first.node.isText || !last.node.isText) return
-  const item = { ...base, kind: 'emphasis' as const, from: first.pos + start - first.offset, to: last.pos + end - last.offset }
+  const item = { ...base, kind: 'emphasis' as const, from, to }
   return matchesPrecedingSource(doc, item) ? item : undefined
 }
 
@@ -101,7 +135,6 @@ interface ModelReviewOptions {
 export function createModelReview(options: ModelReviewOptions) {
   let timer: number | undefined
   let running: { controller: AbortController; doc: Node; cursor: number } | undefined
-  let reviewed = new WeakMap<Node, number>()
 
   function cancel(view?: EditorView) {
     window.clearTimeout(timer)
@@ -112,7 +145,10 @@ export function createModelReview(options: ModelReviewOptions) {
 
   function reset(view: EditorView) {
     cancel(view)
-    reviewed = new WeakMap<Node, number>()
+    const state = precedingReviewKey.getState(view.state)
+    if (state?.reviewed.length || state?.model.length) {
+      view.dispatch(view.state.tr.setMeta(precedingReviewKey, { type: 'clear-model' } satisfies PrecedingReviewUpdate))
+    }
   }
 
   function schedule(view: EditorView, immediate = false) {
@@ -123,7 +159,7 @@ export function createModelReview(options: ModelReviewOptions) {
     if (immediate && running?.doc === doc && running.cursor === selection.from) return
     cancel(view)
     const paragraphs = recentReviewParagraphs(view.state)
-    if (!paragraphs.some(({ node, through }) => through > (reviewed.get(node) ?? 0))) return
+    if (!paragraphs.length) return
     const queuedAt = performance.now()
 
     const review = assistant.review.bind(assistant)
@@ -131,9 +167,9 @@ export function createModelReview(options: ModelReviewOptions) {
       if (view.isDestroyed || view.state.doc !== doc || !options.enabled(view)
         || options.assistant() !== assistant || view.composing || (!immediate && !options.focused(view))) return
       const blocks: ParagraphSnapshot[] = []
+      const seen = precedingReviewKey.getState(view.state)?.reviewed ?? []
       for (const paragraph of paragraphs) {
-        const target = paragraph.through > (reviewed.get(paragraph.node) ?? 0)
-        const snapshot = snapshotParagraph(doc, paragraph, target, blocks.length + 1)
+        const snapshot = snapshotParagraph(doc, paragraph, seen, blocks.length + 1)
         if (snapshot) blocks.push(snapshot)
       }
       const targets = blocks.filter((block) => block.input.target)
@@ -162,9 +198,8 @@ export function createModelReview(options: ModelReviewOptions) {
           if (!view.isDestroyed && running?.controller === controller) options.onProgress(view, 'idle')
           return
         }
-        for (const block of targets) reviewed.set(block.node, block.through)
         const update: PrecedingReviewUpdate = {
-          type: 'model', items, ranges: targets.map(({ pos, node }) => ({ from: pos, to: pos + node.nodeSize })),
+          type: 'model', items, reviewed: targets.flatMap((block) => block.reviewed),
         }
         view.dispatch(view.state.tr.setMeta(precedingReviewKey, update))
         options.onProgress(view, 'idle')

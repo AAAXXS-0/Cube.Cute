@@ -701,6 +701,80 @@ test('creates a new Markdown draft and keeps the previous note available', async
   expect((await downloadPromise).suggestedFilename()).toBe('新实验.md')
 })
 
+test('按篇保存：迁移旧草稿，分别保存两篇并保留同篇的并行副本', async ({ page, context }) => {
+  await context.addInitScript(() => {
+    const key = 'study-markdown-editor:drafts:v2'
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({
+      active: 0,
+      notes: [{ name: '甲', markdown: '# 甲\n\n甲的原始内容。\n' }, { name: '乙', markdown: '# 乙\n\n乙的原始内容。\n' }],
+    }))
+  })
+  const drafts = (tab: Page) => tab.getByRole('combobox', { name: '本地笔记' })
+  const status = (tab: Page) => tab.locator('#save-status')
+  const first = '# 甲\n\n更新甲。\n'
+  const second = '# 乙\n\n更新乙。\n'
+  const primary = '# 甲\n\n甲的主版本。\n'
+  const parallel = '# 甲\n\n甲的并行版本。\n'
+  await page.goto('/')
+  await expect(visual(page)).toContainText('甲的原始内容')
+  const peer = await context.newPage()
+  await peer.goto('/')
+  await drafts(peer).selectOption({ label: '乙' })
+  await expect(visual(peer)).toContainText('乙的原始内容')
+  await sourceTab(page).click()
+  await sourceTab(peer).click()
+  await Promise.all([source(page).fill(first), source(peer).fill(second)])
+  await expect(status(page)).toHaveText('已保存到浏览器')
+  await expect(status(peer)).toHaveText('已保存到浏览器')
+
+  await drafts(peer).selectOption({ label: '甲' })
+  await expect(source(peer)).toHaveValue(first)
+  await source(page).fill(primary)
+  await expect(status(page)).toHaveText('已保存到浏览器')
+  await expect(status(peer)).toHaveText('此笔记已在另一页修改')
+  await source(peer).fill(parallel)
+  await expect(status(peer)).toHaveText('已保存为并行副本')
+  await expect(drafts(peer).locator('option:checked')).toHaveText('甲（并行副本）')
+  const copyId = await drafts(peer).inputValue()
+
+  await page.reload()
+  await expect(visual(page)).toContainText('甲的主版本')
+  await drafts(page).selectOption(copyId)
+  await expect(visual(page)).toContainText('甲的并行版本')
+  await drafts(page).selectOption({ label: '乙' })
+  await expect(visual(page)).toContainText('更新乙')
+  await peer.reload()
+  await expect(drafts(peer)).toHaveValue(copyId)
+  await expect(visual(peer)).toContainText('甲的并行版本')
+})
+
+test('笔记目录：跳转后保留写作光标，切换笔记后更新标题', async ({ page }) => {
+  const filler = Array.from({ length: 22 }, () => '这是学习过程中记录的一段内容，包含阅读和练习时的观察。')
+  await openDraft(page, ['# 学习笔记', '在这里续写。', ...filler, '## 算法原理', ...filler].join('\n\n'))
+  await visualTab(page).click()
+  const outline = page.locator('.study-note-outline')
+  const summary = outline.locator('summary')
+  const lastHeading = visual(page).getByRole('heading', { name: '算法原理', exact: true })
+  await expect(lastHeading).not.toBeInViewport()
+  await visual(page).getByText('在这里续写。', { exact: true }).click()
+  await page.keyboard.press('End')
+  await summary.click()
+  await page.getByRole('navigation', { name: '笔记目录' }).getByRole('button', { name: '算法原理' }).click()
+  await expect(lastHeading).toBeInViewport()
+  await expect(summary).toBeInViewport()
+  await expect(visual(page)).toBeFocused()
+  await page.keyboard.insertText('接着写。')
+  await expect(visual(page).getByText('在这里续写。接着写。', { exact: true })).toBeAttached()
+  await page.getByRole('button', { name: '新建 .md' }).click()
+  await expect(outline).toBeHidden()
+  await sourceTab(page).click()
+  await source(page).fill('# 新实验\n\n记录。\n')
+  await visualTab(page).click()
+  await summary.click()
+  const contents = page.getByRole('navigation', { name: '笔记目录' })
+  await expect(contents.getByRole('button')).toHaveText(['新实验'])
+})
+
 test('renders local fraction and integral suggestions and exports their LaTeX', async ({ page }) => {
   await openDraft(page, '')
   await visualTab(page).click()
@@ -1091,4 +1165,43 @@ test('adds, tests and enables a model from the UI and accepts its LaTeX', async 
   } finally {
     await new Promise<void>((resolve) => model.close(() => resolve()))
   }
+})
+test('增量检查：只检查新写或改动的句子，并保留旧建议', async ({ page }) => {
+  const old = '第一条结论值得强调'
+  const context = '这句只作上下文'
+  const added = '第二条结论来自实验。'
+  const changed = '第二条结论来自推导。'
+  const reviewInputs: ReviewBlock[] = []
+  await page.route('**/api/study-markdown-connections', (route) => route.fulfill({
+    json: { activeId: 'fake', connections: [{ id: 'fake', name: '测试', url: 'https://example.com/v1', model: 'fake', hasKey: false }] },
+  }))
+  await page.route('**/api/study-markdown-assistant?*', (route) => {
+    const input = route.request().postDataJSON()
+    if (input.action !== 'review') return route.fulfill({ json: { result: null } })
+    const block: ReviewBlock = input.blocks[0]
+    reviewInputs.push(block)
+    const emphasis = (original: string) => ({ blockId: block.id, kind: 'emphasis', original, reason: '标出要点' })
+    const suggestions = block.targets ? [emphasis(context), emphasis(block.text.includes(changed) ? changed : added)] : [emphasis(old)]
+    return route.fulfill({ json: { result: JSON.stringify(suggestions) } })
+  })
+
+  await openDraft(page, '')
+  await visualTab(page).click()
+  await page.keyboard.insertText('最早的句子。' + '这是先前的学习背景。'.repeat(32) + old + '。' + context + '。')
+  await expect(page.getByText('上文有 1 处建议', { exact: false })).toBeVisible()
+  await page.keyboard.insertText(added)
+  await expect(page.getByText('上文有 2 处建议', { exact: false })).toBeVisible()
+  const incremental = reviewInputs.at(-1)!
+  expect(incremental.text).toContain(context)
+  expect(incremental.text).not.toContain('最早的句子')
+  expect(incremental.targets?.map(({ from, to }) => incremental.text.slice(from, to))).toEqual([added])
+
+  for (const _ of added) await page.keyboard.press('Shift+ArrowLeft')
+  await page.keyboard.insertText(changed)
+  await expect.poll(() => reviewInputs.at(-1)?.text).toContain(changed)
+  const updated = reviewInputs.at(-1)!
+  expect(updated.targets?.map(({ from, to }) => updated.text.slice(from, to))).toEqual([changed])
+  await page.keyboard.press('Alt+Enter')
+  const review = page.getByRole('region', { name: '前序文本检查' })
+  await expect(review.locator('.study-preceding-comparison strong')).toHaveText([old, changed])
 })

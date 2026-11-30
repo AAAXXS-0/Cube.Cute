@@ -114,17 +114,26 @@ test('sends prior text review to the configured completion model with raw LaTeX 
     completionReasoning: 'auto' as const,
   }
   const formula = String.raw`$\int x\,dx$`
+  const paragraphs: string[] = []
   context.mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL, config?: RequestInit) => {
     const request = JSON.parse(String(config?.body))
     assert.equal(request.model, settings.completionModel)
     assert.equal(request.reasoning_effort, 'none')
     assert.equal(request.max_tokens, 1400)
     assert.match(request.messages[0].content, /blockId/)
-    assert.equal(request.messages[1].content, `<paragraph id="1" target="true" diagram="false">\n积分 ${formula}\n</paragraph>`)
+    paragraphs.push(request.messages[1].content)
     return Response.json({ choices: [{ message: { content: '[]' }, finish_reason: 'stop' }] })
   })
-  const blocks = [{ id: 1, text: `积分 ${formula}`, target: true, diagram: false }]
-  assert.equal(await requestModel(settings, { action: 'review', blocks }, new AbortController().signal), '[]')
+  const block = { id: 1, text: `积分 ${formula}`, target: true, diagram: false }
+  const signal = new AbortController().signal
+  assert.equal(await requestModel(settings, { action: 'review', blocks: [block] }, signal), '[]')
+  assert.equal(await requestModel(settings, {
+    action: 'review', blocks: [{ ...block, targets: [{ from: 3, to: block.text.length }] }],
+  }, signal), '[]')
+  assert.deepEqual(paragraphs, [
+    `<paragraph id="1" target="true" diagram="false">\n积分 ${formula}\n</paragraph>`,
+    `<paragraph id="1" target="true" diagram="false">\n积分 <check>${formula}</check>\n</paragraph>`,
+  ])
 })
 
 test('organizes the full document on the main model with per-run Qwen thinking settings', async (context) => {

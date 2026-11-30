@@ -34,6 +34,7 @@ import { searchMathSymbols, type MathChoice } from './math-symbols.ts'
 import { mermaidCodePreview, validateFlowchart } from './mermaid.ts'
 import { createMermaidFold, getMermaidFolds, restoreMermaidFolds } from './mermaid-fold.ts'
 import { createModelReview } from './model-review.ts'
+import { createNoteOutline } from './note-outline.ts'
 import { preservesReferences, referenceBoundary, referenceLink, referenceMarkdown } from './note-reference-model.ts'
 import { createNoteReferences, upgradeReferenceLabels } from './note-references.ts'
 import {
@@ -109,6 +110,10 @@ const layout = `
           <button type="button" data-command="code" class="study-code-button" aria-label="代码块" title="代码块">&lt;/&gt;</button>
         </div>
       </div>
+      <details class="study-note-outline" data-part="outline" hidden>
+        <summary>目录</summary>
+        <nav aria-label="笔记目录"><ul></ul></nav>
+      </details>
       <div class="study-rich-editor" data-part="visual"></div>
       <textarea class="study-source-editor" data-part="source" aria-label="Markdown 源码" placeholder="输入 Markdown…" spellcheck="false" hidden></textarea>
       <section class="study-format-preview" data-part="format-preview-pane" aria-label="正文整理预览" hidden>
@@ -273,6 +278,7 @@ export async function mountStudyMarkdownEditor(
   const mathCompletion = createMathCompletion(visual, () => !sourceMode)
   const references = createNoteReferences(visual, () => !sourceMode)
   const mermaidFold = createMermaidFold(part<HTMLButtonElement>('collapse-diagrams'), () => !sourceMode, () => onMermaidFoldChange?.())
+  const outline = createNoteOutline(part<HTMLDetailsElement>('outline'), () => !sourceMode && formatPane.hidden, eventOptions)
   const inputMenuActive = (editorView: EditorView) => references.active() || mathCompletion.active(editorView)
 
   function isReviewTarget(target: EventTarget | null) {
@@ -351,7 +357,7 @@ export async function mountStudyMarkdownEditor(
     }))
     ctx.update(remarkStringifyOptionsCtx, (previous) => ({ ...previous, bullet: '-' as const, fence: '`' as const }))
   }).use(referenceMarkdown).use(referenceBoundary).use(referenceLink).use(references.plugin)
-    .use(mermaidFold.plugin).use(mathCompletion.plugin).use(precedingReview(refreshPreceding, (editorView) => {
+    .use(mermaidFold.plugin).use(outline.plugin).use(mathCompletion.plugin).use(precedingReview(refreshPreceding, (editorView) => {
     if (applyingModelSuggestion) modelReview.cancel(editorView)
     else modelReview.schedule(editorView)
   })).use(inlineAssistant({
@@ -435,6 +441,7 @@ export async function mountStudyMarkdownEditor(
     refreshPreceding(view.state)
     visual.hidden = showSource
     toolbar.hidden = showSource
+    outline.refresh()
     mermaidFold.updateButton(view)
     source.hidden = !showSource
     sourceTab.setAttribute('aria-pressed', String(showSource))
@@ -737,6 +744,7 @@ export async function mountStudyMarkdownEditor(
         originalMarkdown: proposal.originalMarkdown, formattedMarkdown: proposal.after,
         mermaidFolds: getMermaidFolds(view.state),
       })
+      outline.refresh()
     } catch (error) {
       collapseFormatPreview(true)
       notify(error instanceof Error ? error.message : '整理结果无法载入预览，请重试。', true)
@@ -749,6 +757,7 @@ export async function mountStudyMarkdownEditor(
     documentControls.hidden = false
     visual.hidden = toolbar.hidden = sourceMode
     source.hidden = !sourceMode
+    outline.refresh()
     expandPreview.hidden = false
     expandPreview.setAttribute('aria-expanded', 'false')
     part('sidebar-verdict').append(formatVerdict)
@@ -1169,7 +1178,7 @@ export async function mountStudyMarkdownEditor(
       if (assistant === next) return
       assistant = next
       resetAssistantActions()
-      modelReview.reset(view)
+      modelReview.cancel(view)
       view.dispatch(view.state.tr.setMeta(suggestionKey, null).setMeta(precedingReviewKey, { type: 'clear-model' } satisfies PrecedingReviewUpdate))
       showAssistant()
     },
