@@ -106,9 +106,9 @@
 
 考前预览、节点数据、素材查询与导出均隐藏本场试题和解析。场次持有自己的 `question_set_revision, started_at, deadline_at, status`。`status` 为 `active/submitted/expired`。计时期间仅开放本场允许的资料、规则问答、作答和题目报告。Teacher 可在后台复核，题目对用户可见的变更只有确认的勘误、作废及理由。到点以服务端事务锁冻结已持久化答卷，即使没有页面在线。终态保留原交卷版本和时间线，独立的复盘记录和复测证据另写。
 
-## 应用与 AgentArts 的调用
+## 教学任务调用
 
-比赛版发布以下两种工作流。应用向 provider 传共用请求。AgentArts 适配器按已部署流程的官方调用示例，在开始节点的 `payload_json` 输入该对象序列化的字符串。结束节点返回 `result_json` 字符串。应用测试可从同契约 mock 返回结果。
+应用向可替换的教学服务传共用请求，按业务结构和引用规则验证结果。mock 联调可返回同契约的样例，产品验收接可用的真实模型服务。平台传输另见[AgentArts 接入任务](08-agentarts-integration.md)。
 
 ```json
 {
@@ -126,7 +126,7 @@
 | `textbook_plan` | `goal, intent, scope, sections, assessment_refs, existing_nodes, source_catalog`。材料片段带原始定位。长教材可提前按目录分析并用同版本阶段结果汇编。 | 单元节点草案、目标/阅读/活动、路线顺序和真实前置、节到节点的覆盖、题目到目标的映射、复用建议和验收问题。使用请求提供的章节和来源，计划内临时节点 ID 由应用在发布时映射。 |
 | `resume_branch` | `focus, focus_node, origin_question, branch_records, allowed_refs`。附与此次接续有关的支线正文版本和原文。 | `reply_md, used_refs, next_step_md`。答复接到原问题，`used_refs` 精确引用本次实际采用材料。 |
 
-应用锁定工作输入的版本，解析并检查结构、引用集合、归属与业务关系后再写入。超时可重试，同一次操作最多发布一份结果。浏览器侧通过任务和引用读取结果。平台调用可参照 [AgentArts 工作流 API 调用](https://support.huaweicloud.com/lowcode-agentarts/agentarts_05_0055.html)和[发布工作流的输入参数](https://support.huaweicloud.com/bestpractice-agentarts/agentarts_06_0022.html)。
+应用锁定工作输入的版本，解析并检查结构、引用集合、归属与业务关系后再写入。超时可重试，同一次操作最多发布一份结果。浏览器侧通过任务和引用读取结果。
 
 ## 其他教学操作的最小返回
 

@@ -1,21 +1,17 @@
-# 学习辅助 Harness · 产品、教学与 AgentArts 开发交接
+# 学习辅助 Harness · 产品与教学开发交接
 
-这是电脑网页首版的一份角色交接包。两种学习入口及共同验收按同一套产品设计执行。
-
-第一份可交付结果是用自编短教材和两份不同支线结果验证教材编排与验收、支线返回续学两段 AgentArts 工作流。
-
-本地实现、复跑命令和控制台配置见 [agentarts/](../agentarts/README.md)。
+教学端 T1–T4 同期开发，涵盖教材编排、目标式探索、支线续学、核查、关联和自测复盘。按[三人开发进度](docs/development/07-progress.md)接续已有功能。已有实现和复跑命令见 `agentarts` 代码分支的 `agentarts/README.md`。平台部署见[AgentArts 接入任务](docs/development/08-agentarts-integration.md)与[控制台配置](../agentarts/DEPLOYMENT.md)。
 
 ## 从这里开工
 
 1. 读 [AGENTS](AGENTS.md) 和[共同起步](docs/development/00-start.md)。
-2. 打开 [Teaching 与 AgentArts 开发任务书](docs/development/04-teaching-agentarts.md)，从第一项任务开始。
+2. 打开[产品与教学开发任务书](docs/development/04-teaching-agentarts.md)，复用现有教学步骤并接续未完成项。
 3. 对照[共用开发契约](docs/development/01-contract.md)和[联调数据](docs/development/examples.json)实现。
 4. 按[联调与验收](docs/development/05-acceptance.md)记录结果。使用[协作指南](CONTRIBUTING.md)与队友交接。
 
 ## 直接交给开发 Agent
 
-> 读 AGENTS.md、共同起步、共用开发契约、Teaching 与 AgentArts 任务书及 examples.json。按任务书从 T1 开始实际开发，验证 AgentArts 的教材编排与验收及支线返回续学，交付两段流程的结构、调用参数和验收记录。并行补齐 teacher 和 keeper 的约定样例。
+> 读 AGENTS.md、三人开发进度、共用开发契约、产品与教学任务书及 examples.json。复用已有教学代码，接续 T1–T4。用可用模型联调教材、目标式探索、续学、核查、关联和自测复盘。记录可复跑的输入输出、模型版本及验收结果。
 
 ## 设计和样例
 
