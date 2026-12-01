@@ -294,7 +294,7 @@ class Transport(unittest.TestCase):
         stream.__enter__.return_value.read.return_value = dump(self.terminal()).encode()
         with patch.dict(os.environ, {"AGENTARTS_RESUME_BRANCH_URL": "https://agentarts.example/invocations",
                                      "AGENTARTS_RESUME_BRANCH_API_KEY": "synthetic-test-only"}, clear=True):
-            with patch("agentarts.run.urlopen", return_value=stream) as open_mock:
+            with patch("agentarts.platform_adapter.urlopen", return_value=stream) as open_mock:
                 result = invoke(request, 10, None, None)
         self.assertEqual(result, self.sample["expected"])
         call = open_mock.call_args.args[0]

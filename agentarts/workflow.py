@@ -674,3 +674,38 @@ def run_step(args):
     except ValueError as exc:
         result = {"result_json": dump(response(workflow, request_id, "failed", issues=[error_issue(exc)]))}
     return {**defaults, **result}
+
+
+def validate_response(request, envelope):
+    workflow = request.get("workflow")
+    require(workflow in ("textbook_plan", "resume_branch"), "UNKNOWN_WORKFLOW", "workflow", "未知的工作流。")
+    data = request_input(request, workflow)
+    require(envelope.get("schema_version") == SCHEMA_VERSION, "UNSUPPORTED_SCHEMA", "schema_version", "结果契约版本应为 1.0。")
+    require(envelope.get("workflow") == workflow, "WORKFLOW_MISMATCH", "workflow", "请求和结果的工作流不同。")
+    require(envelope.get("request_id") == request["request_id"], "REQUEST_ID_MISMATCH", "request_id", "请求和结果的 request_id 不同。")
+    outcome = envelope.get("outcome")
+    require(outcome in ("ok", "needs_source", "failed"), "INVALID_OUTCOME", "outcome", "未知的工作流结果状态。")
+    issues = objects_at(envelope.get("issues"), "issues", nonempty=outcome != "ok")
+    for issue in issues:
+        text_at(issue.get("code"), "issues.code")
+        text_at(issue.get("message"), "issues.message")
+    require("result" in envelope, "MISSING_RESULT", "result", "工作流结果缺少 result 字段。")
+    result = envelope["result"]
+    if outcome != "ok":
+        require(result is None, "INVALID_RESULT", "result", "失败或待补材料时 result 应为 null。")
+        return
+
+    require(isinstance(result, dict), "INVALID_RESULT", "result", "成功结果需要一个对象。")
+    if workflow == "resume_branch":
+        resume_result(result, resume_context(data))
+        return
+
+    sections, missing = textbook_input(data)
+    require(not missing, "MISSING_SECTION", "input.sections", "教材仍缺范围内原节。")
+    validate_plan(result, data, sections)
+    if not is_checklist(data):
+        checks = result.get("verification")
+        require(isinstance(checks, dict), "MISSING_VERIFICATION", "result.verification", "计划缺少教学核查。")
+        require(all(checks.get(key) == "pass" for key in ("coverage", "prerequisites", "activities")), "TEACHING_CHECK_FAILED", "result.verification", "计划仍有验收项未通过。")
+        findings = review_issues(checks.get("issues"), "result.verification.issues")
+        require(all(issue["severity"] == "note" for issue in findings), "TEACHING_CHECK_FAILED", "result.verification.issues", "计划仍有阻碍发布的问题。")
