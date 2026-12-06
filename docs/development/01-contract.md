@@ -9,14 +9,16 @@
 | 对象 | 主要字段 | 行为 |
 | --- | --- | --- |
 | 学习图 | `id, mode, title, goal, origin_ref?, status` | `mode` 为 `textbook` 或 `goal`，表示从什么入口开始。`status` 为 `preparing/sparse/ready`，分别表示首条路线准备中、可探索、已有正式路线。从目标开始的原图可以进入 ready，并保留探索内容。 |
-| 学习节点 | `id, graph_id, revision, kind, title, objectives, reading, activities, source_refs` | `kind` 为 `mainline/branch/predicted/exam/summary`。前三个是学习节点来源，后两个是整理和自测用途。灰色候选是尚未采纳的建议，采纳后产生正式学习节点。可在正式路线中加入等价的旧节点。 |
-| 学习目标 | `id, text` | 一条可以观察的学习要求，例如「能用 TTL 判断缓存条目是否已过期」。目标请求与证据可通过节点版本和目标 ID 精确对齐。 |
-| 阅读安排 | `intro_md, steps, key_points, source_refs` | 主线和预备候选带实际学习材料入口。步骤可短到一两段。临时支线按原问题先起步，内容可随问答补充。 |
+| 学习节点 | `id, graph_id, revision, kind, title, objectives, knowledge_points, reading, activities, source_refs` | `kind` 为 `mainline/branch/predicted/exam/summary`。前三个是学习节点来源，后两个是整理和自测用途。灰色候选是尚未采纳的建议，采纳后产生正式学习节点。可在正式路线中加入等价的旧节点。一个节点围绕一段有问题或目标的学习，可以涉及多个知识点。 |
+| 学习目标 | `id, text` | 一条可以观察的学习要求，例如「能用 TTL 判断缓存条目是否已过期」。目标请求与证据可通过节点版本和目标 ID 精确对齐。掌握证据挂在目标上。 |
+| 知识点 | `id, title, source_refs` | 节点内的内容单元，一个节点可以有多个。ID 稳定，跨节点、跨图可引用。跨课程关联挂在知识点上，关联的是内容而不是某次学习过程。资料整理产出的知识点与教材主线里的知识点按语义对齐，不按标题字符串。 |
+| 阅读安排 | `intro_md, steps, source_refs` | 主线和预备候选带实际学习材料入口。步骤可短到一两段。临时支线按原问题先起步，内容可随问答补充。 |
 | 路线与关系 | `id, revision, graph_id, kind, title, node_ids, counted_node_ids, edges` | `kind` 为 `full/core/limited`。顺序由 `node_ids` 表达。关系由边单独表达，`kind` 为 `prerequisite/related`，前者必有方向和理由且无环。章节可自由起步，路线推荐顺序只负责导航。 |
-| 学习记录 | `id, graph_id, node_id, revision, kind, body_md, refs, created_at` | 类型至少有 `note/question/answer/explanation/exercise/feedback/branch_summary/merge_summary/exam_review`。正文归提交当时的焦点。修改后的正文、反馈和跨节点引用可分别回查。 |
+| 跨图关系 | `id, relation_kind, from_node_ref, from_knowledge_point_id?, to_node_ref, to_knowledge_point_id?, reason_md, source_refs, status` | `relation_kind` 为 `prerequisite/shared_concept/analogy/related`。`shared_concept` 指两门课在各自语境里使用同一基础概念，需保留语境和来源。`status` 为 `suggested/retracted/dismissed`。关系挂在知识点上；只连节点时两个知识点字段留空。 |
+| 学习记录 | `id, graph_id, node_id, revision, kind, body_md, refs, created_at` | 类型至少有 `note/question/answer/explanation/exercise/feedback/branch_summary/merge_summary/exam_review/imported`。`imported` 是资料整理入库的记录，见[资料整理与知识点入库](../design/record-normalization-draft.md)。正文归提交当时的焦点。修改后的正文、反馈和跨节点引用可分别回查。 |
 | 节点完成 | `node_id, marked_at` | 每位学习者每个节点一份可取消的标记。相同节点在各路线共用此标记。 |
 | 掌握证据 | `id, target_node_ref, objective_id, record_ref, independence, demonstrated, assessment_md` | `independence` 为 `unaided/with_reference/with_hint`。`demonstrated` 写实际展示的能力，例如执行、解释、迁移或回忆。可以引用其他节点的独立表现。已有提示后的修订记录在反馈状态，独立掌握仍待新证据。 |
-| 候选 | `id, graph_id, parent_candidate_id?, anchor_node_id?, based_on_refs, preparation, reason_md, source_refs, recommended, status` | `status` 为 `proposed/adopted/dismissed`。准备内容含标题、目标、引入、阅读步骤、知识点、活动。被采纳时可返回对应正式 `node_id`。 |
+| 候选 | `id, graph_id, parent_candidate_id?, anchor_node_id?, based_on_refs, preparation, reason_md, source_refs, recommended, status` | `status` 为 `proposed/adopted/dismissed`。准备内容含标题、目标、引入、阅读步骤、知识点、活动；知识点带稳定 ID，采纳后沿用到正式节点。被采纳时可返回对应正式 `node_id`。 |
 | 里程碑 | `id, graph_id, revision, outcome, status, evidence_refs` | `status` 为 `active/achieved`。阶段产出可链接当时的实际作品和记录。Teacher 可建议，用户决定。 |
 | 同步状态 | `focus, ready_routes, recent_jobs` | 只有一个当前焦点。浏览位置由网页独立维护。多个标签页从 API 读最新的焦点、版本和自测锁。 |
 
@@ -134,13 +136,33 @@
 
 这些操作由应用后端执行模型循环。应用传事件版本、焦点与目标、允许引用的原文及明确的操作意图，教学端按 `role/operation` 给出系统提示词和本次可用的工具声明。首版按下表先接通稳定业务字段。
 
-Teacher 与 keeper 共用学习记录检索及版本读取。Teacher 的公开搜索和来源核对也由应用工具提供。工具名称、参数、可用场景与负责方见[工具契约](06-agent-tools.md)。
+Teacher 与 keeper 共用资料检索、原文读取、学习状态查询和关系查询。Teacher 的公开搜索和来源核对也由应用工具提供。工具名称、参数、可用场景与负责方见[工具契约](06-agent-tools.md)。
 
 | 操作 | 模型输出并由应用核对 |
 | --- | --- |
 | 普通问答与核查 | `reply_md, used_refs, feedback, evidence, suggestions`。可无核查或证据。反馈项给 `target_record_ref, category, severity, anchor_quote, hint_md, explanation_md?, refs`。证据只指真实表现和存在的目标。应用写入后，任务返回 `record_ref, used_refs, feedback_refs, evidence_ids, suggestion_ids`，相应列表可以为空。 |
-| 关联与回看 | `target_node_ref, source_ref, relation_kind, reason_md`。关系可用 `prerequisite/analogy/related`。应用补提示 ID 与状态。Teacher 复核按提示 ID 提出可选的 `correction_md`，应用校验当时的节点和出处。 |
+| 关联与回看 | `target_node_ref, knowledge_point_id?, relation_kind, reason_md, source_refs`。关系可用 `prerequisite/shared_concept/analogy/related`。应用补提示 ID 与状态。Teacher 复核按提示 ID 提出可选的 `correction_md`，应用校验当时的节点和出处。 |
+| 重复误解 | `concept_md, occurrences[]`。每条含 `record_ref, node_ref, feedback_ref?, category, severity, anchor_quote, resolved, corrected_by_ref?`。同一误解在不同时间、不同节点的证据链。是否影响当前教学由 teacher 判断，应用只保存证据链。 |
+| 跨分支冲突 | `concept_md, statements[]`。每条含 `record_ref, node_ref, branch_origin_ref?, excerpt_md, applicable_condition_md?`。指出两条说法冲突及各自适用条件，不替用户裁定哪条对。 |
+| 误解影响面 | `misconception_ref, affected[]`。每条含 `node_ref, knowledge_point_id?, relation_kind, reason_md, record_refs`。由新发现的误解反查可能受影响的旧内容，由用户选择是否回看。不自动改掌握度，不强制重学。 |
+| 资料整理 | `records[], knowledge_points[], relations[], issues`。字段和约束见[资料整理与知识点入库](../design/record-normalization-draft.md)。应用校验来源版本、知识点去重和合并归属后落库。 |
 | 目标与候选 | `milestone, candidates, source_catalog`。Teacher 的搜索结果需要可访问的来源或其保存摘录，待核实材料显式标明。候选引用已确认的来源与现有记录，应用保存后才允许被采纳。 |
 | 整理、修订和回学 | merge 返回 `summary_md, used_refs`。路线计划给基准及采用预览。回学建议含目标前置、两次记录版本及原因。三者均由应用决定写入与是否符合切焦条件。 |
 | 考中复核 | 只读当场题目版本和用户报告。输出 `item_id, checked_revision, disposition, reason_md, corrected_prompt_md?`，处理状态为 `keep/erratum/void`。发勘误或作废前由应用按当场版本、说明和剩余时间验证。私有参考解供考后复盘。 |
 | 考后讲题 | 读正式答卷、试题版本和勘误时间线，输出 `reply_md, used_refs, followup_practice?, evidence`。补练与答卷分开存，相关证据可关联对应的学习目标。 |
+
+### 请求上下文
+
+教学端不碰数据库，只拿到应用给的声明和上下文。这份清单是双方的对齐点：请求带定位信息和本次任务的授权范围，能由工具按需取的内容不塞进请求。
+
+| 操作 | 请求必须带的上下文 |
+| --- | --- |
+| 普通问答与核查 | 焦点节点版本及其 `objectives`、`knowledge_points`；当前问题或被核查的记录版本；用户点名引用的原文；本次可引用的资料范围。 |
+| 主动挑选待核查内容 | 焦点节点版本与本节点目标；该节点已保存未核查的表达由 `list_pending_expressions` 取，不预置。 |
+| 关联与回看 | 焦点节点版本与知识点；当前问题；本图与跨图已有关系摘要；已出现的提示 ID 与状态。 |
+| 重复误解与跨分支冲突 | 当前概念或误解的描述；焦点节点与相关分支的来源；已有反馈摘要。 |
+| 误解影响面 | 新发现误解的反馈引用；受影响范围候选（相关知识点与旧节点）。 |
+| 目标与候选 | 学习目标、已有里程碑、已采纳候选、可用来源目录。 |
+| 整理、修订和回学 | 被选中的记录版本及原文；目标节点的目标与知识点；已有关系摘要。 |
+| 考中复核 | 当场题目版本、用户报告、剩余时间。不带任何教学检索范围。 |
+| 考后讲题 | 正式答卷、试题版本、勘误时间线、相关节点与目标。 |
