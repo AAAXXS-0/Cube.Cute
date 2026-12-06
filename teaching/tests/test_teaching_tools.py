@@ -1,9 +1,9 @@
 from copy import deepcopy
 import unittest
 
-from agentarts.run import cases, tool_cases, tool_replay, validate_response
-from agentarts.teaching_tools import check_citations, teaching_config, tool_evidence
-from agentarts.workflow import error_issue
+from teaching.run import cases, tool_cases, tool_replay, validate_response
+from teaching.teaching_tools import check_citations, teaching_config, tool_evidence
+from teaching.workflow import error_issue
 
 
 class TeachingTools(unittest.TestCase):

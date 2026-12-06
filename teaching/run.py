@@ -170,7 +170,7 @@ def execute_command(args):
     case = available.get(args.case)
     if args.case:
         if case is None:
-            raise ValueError(f"未知联调样例 {args.case}，可用 python -m agentarts.run cases 查看。")
+            raise ValueError(f"未知联调样例 {args.case}，可用 python -m teaching.run cases 查看。")
         request = case["request"]
     elif args.request_file == "-":
         request = load_object(sys.stdin.buffer.read().decode("utf-8-sig"), "stdin")
@@ -237,7 +237,7 @@ def run(args):
         return "\n".join(available)
     case = available.get(args.case)
     if case is None:
-        raise ValueError(f"未知联调样例 {args.case}，可用 python -m agentarts.run cases 查看。")
+        raise ValueError(f"未知联调样例 {args.case}，可用 python -m teaching.run cases 查看。")
     request = case["request"]
     if args.command == "fixture":
         if args.format == "api":

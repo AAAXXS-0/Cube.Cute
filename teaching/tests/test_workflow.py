@@ -3,8 +3,8 @@ import unittest
 from copy import deepcopy
 from unittest.mock import MagicMock, patch
 
-from agentarts.run import cases, check_case, decode_result, invoke, make_body, validate_response
-from agentarts.workflow import dump, error_issue, load_object, main
+from teaching.run import cases, check_case, decode_result, invoke, make_body, validate_response
+from teaching.workflow import dump, error_issue, load_object, main
 
 
 PASS = {"coverage": "pass", "prerequisites": "pass", "activities": "pass", "issues": []}
@@ -294,7 +294,7 @@ class Transport(unittest.TestCase):
         stream.__enter__.return_value.read.return_value = dump(self.terminal()).encode()
         with patch.dict(os.environ, {"AGENTARTS_RESUME_BRANCH_URL": "https://agentarts.example/invocations",
                                      "AGENTARTS_RESUME_BRANCH_API_KEY": "synthetic-test-only"}, clear=True):
-            with patch("agentarts.platform_adapter.urlopen", return_value=stream) as open_mock:
+            with patch("teaching.platform_adapter.urlopen", return_value=stream) as open_mock:
                 result = invoke(request, 10, None, None)
         self.assertEqual(result, self.sample["expected"])
         call = open_mock.call_args.args[0]

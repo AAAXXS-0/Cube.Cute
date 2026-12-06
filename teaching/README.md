@@ -1,6 +1,6 @@
 # 教学实现与本地联调
 
-`textbook_plan` 和 `resume_branch` 由本地教学服务执行，按共用契约接收请求和返回结果。应用后端负责学习图发布、焦点切换、版本保存及重试幂等。任务书、契约及开发进度在 `docs` 分支的 `study-agent-teaching-agentarts/docs/development/`。
+`textbook_plan` 和 `resume_branch` 由本地教学服务执行，按共用契约接收请求和返回结果。应用后端负责学习图发布、焦点切换、版本保存及重试幂等。任务书、契约及开发进度在 `docs` 分支的 `docs/development/`。
 
 教材编排先检查范围，再逐节分析，全局编排后独立解题并对照验收。草案有可修补问题时，修补一次再重新验收。支线续学从应用传入的焦点和原文版本出发，返回讲解、下一步和实际使用的出处。
 
@@ -13,11 +13,11 @@
 ```powershell
 $env:TEACHING_MODEL_BASE_URL = 'http://127.0.0.1:11434/v1'
 $env:TEACHING_MODEL = '<已可调用的模型名>'
-python -B -m agentarts.run execute resume --receipt resume-local.json
-python -B -m agentarts.run execute resume-alt --receipt resume-alt-local.json
-python -B -m agentarts.run execute textbook --receipt textbook-local.json
-python -B -m agentarts.run execute textbook-missing --receipt textbook-missing-local.json
-python -B -m agentarts.run serve
+python -B -m teaching.run execute resume --receipt resume-local.json
+python -B -m teaching.run execute resume-alt --receipt resume-alt-local.json
+python -B -m teaching.run execute textbook --receipt textbook-local.json
+python -B -m teaching.run execute textbook-missing --receipt textbook-missing-local.json
+python -B -m teaching.run serve
 ```
 
 `execute --request-file <文件>` 可接实际业务 JSON，传 `-` 则读 UTF-8 标准输入。`--receipt` 保存原请求、结果、调用模式、流程版本和各阶段的模型及耗时。`execute <样例> --mock` 与 `serve --mock` 用固定样例联调。产品验收使用真实模型的回执与应用结果。
@@ -33,7 +33,7 @@ $teachingPython = Join-Path $env:USERPROFILE '.cache\codex-runtimes\codex-primar
 服务默认监听 `127.0.0.1:8787`。`GET /health` 返回当前调用模式和流程版本。应用 worker 将原业务 JSON 发给 `POST /workflows`，直接读回含原 `request_id` 的结果。HTTP 200 时根据 `outcome` 处理成功、待补材料和运行失败。
 
 ```powershell
-$requestJson = python -B -m agentarts.run fixture resume
+$requestJson = python -B -m teaching.run fixture resume
 Invoke-RestMethod -Uri 'http://127.0.0.1:8787/workflows' -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($requestJson))
 ```
 
@@ -52,10 +52,10 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8787/workflows' -Method Post -ContentTy
 ## 联调样例
 
 ```powershell
-python -B -m unittest discover -s agentarts/tests -v
-python -B -m agentarts.run cases
-python -B -m agentarts.run execute textbook-missing --mock
-python -B -m agentarts.run execute resume-alt --mock
+python -B -m unittest discover -s teaching/tests -v
+python -B -m teaching.run cases
+python -B -m teaching.run execute textbook-missing --mock
+python -B -m teaching.run execute resume-alt --mock
 ```
 
 `fixture` 默认打印业务请求，`--format expected` 打印用于 mock 的合成预期。用 `verify <样例> <响应文件>` 校验保存的结果。
@@ -89,15 +89,15 @@ python -B -m agentarts.run execute resume-alt --mock
 以下命令输出模型配置和 A10 的本地复跑记录。
 
 ```powershell
-python -B -m agentarts.run teaching-config teacher ask
-python -B -m agentarts.run tool-replay
-python -B -m agentarts.run tool-replay keeper_cross_graph
-python -B -m agentarts.run tool-replay teacher_public_source --alternate
-python -B -m agentarts.run tool-replay teacher_during_exam
+python -B -m teaching.run teaching-config teacher ask
+python -B -m teaching.run tool-replay
+python -B -m teaching.run tool-replay keeper_cross_graph
+python -B -m teaching.run tool-replay teacher_public_source --alternate
+python -B -m teaching.run tool-replay teacher_during_exam
 ```
 
 `tool-replay` 读取 `examples.json` 的 `tool_cases` 与补充的无关关联样例，输出标为 `mock`。本地校验检查工具场景、版本及定位、候选归属和读取后可引用的范围。实际联调中还要根据原文检查推荐和关联是否有教学用途，并在应用中核对跨图权限、真实搜索与考中限制。
 
 ## 后续恢复平台接入
 
-HTTP 鉴权、部署环境变量、`payload_json` 封装、SSE 解析和回执在 [platform_adapter.py](platform_adapter.py)。恢复接入时读 `docs` 分支的 `agentarts/DEPLOYMENT.md`。继续使用 `agentarts.run invoke` 发起平台调用，`fixture --format api` 可打印平台请求体。
+HTTP 鉴权、部署环境变量、`payload_json` 封装、SSE 解析和回执在 [platform_adapter.py](platform_adapter.py)。恢复接入时读 `docs` 分支的 `platform/agentarts-deployment.md`。继续使用 `teaching.run invoke` 发起平台调用，`fixture --format api` 可打印平台请求体。

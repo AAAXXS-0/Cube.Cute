@@ -6,11 +6,11 @@ import unittest
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from agentarts.http_service import create_server
-from agentarts.local_runner import execute_workflow
-from agentarts.model_client import ChatModel
-from agentarts.run import cases
-from agentarts.workflow import dump, load_object
+from teaching.http_service import create_server
+from teaching.local_runner import execute_workflow
+from teaching.model_client import ChatModel
+from teaching.run import cases
+from teaching.workflow import dump, load_object
 
 
 def analyze(messages):

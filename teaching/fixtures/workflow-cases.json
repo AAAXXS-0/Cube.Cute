@@ -16,7 +16,7 @@
         ],
         "assessment_refs": [],
         "existing_nodes": [],
-        "source_catalog": [{"id": "src_rate_book", "revision": 1, "media_type": "text/markdown", "title": "从两个时刻的平均速度到瞬时速度", "example_file": "agentarts/fixtures/rate-mini-textbook.md"}]
+        "source_catalog": [{"id": "src_rate_book", "revision": 1, "media_type": "text/markdown", "title": "从两个时刻的平均速度到瞬时速度", "example_file": "teaching/fixtures/rate-mini-textbook.md"}]
       }
     },
     "expected": {
