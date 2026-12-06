@@ -132,7 +132,7 @@
 
 - **首版只实现一种输入，用户倾向打字。** 建议在节点里键入或粘贴问题、笔记和关键推导步骤，允许纯文本，学完或推进不要求把线下草稿完整转录。公式编辑体验与检查触发方式另议。
 - **以后可以先接收用户写完的关键一页。** 纸、数位板、平板都可通过拍照或导出图片提交；这一候选不要求先做内置手写画板。保留原图，模型看不清时请用户核对关键式子或图示，再判断学习内容。[ScratchMath 的手写草稿评估](https://arxiv.org/abs/2603.24961)显示，识读与判断草稿里的推理错误仍有明显难点；该研究不代表所选模型在本项目中的实测表现。
-- **首版优先把学习笔记带到 Obsidian。** 用户选择从 harness 导出 Markdown，暂不做已有 Obsidian 库的导入，双向同步留待后续。[Obsidian 的说明](https://obsidian.md/help/data-storage)指出其笔记是库目录里的 Markdown 文件。建议导出可独立打开的 `.md`，按需带上出处和附件；节点标识、路径、进度等应用状态与正文分开保存，具体格式和导出粒度待定。
+- **知识库按 Obsidian 原生写法落盘。** 用户选择从 harness 导出 Markdown，暂不做已有 Obsidian 库的导入，双向同步留待后续。[Obsidian 的说明](https://obsidian.md/help/data-storage)指出其笔记是库目录里的 Markdown 文件。整理产出的正文直接用 Obsidian 语法，关系落成 wikilink 和 front matter，导出即一个可直接打开的 vault，知识图谱就是关系图。节点标识、路径、进度等应用状态放 front matter，不进正文。写法见[资料整理与知识点入库](record-normalization-draft.md)。
 
 ## 5. 节点预测与路线形成
 

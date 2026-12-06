@@ -31,5 +31,5 @@
 | 教学执行器与工具接入（T5） | **开发中** | 应用后端执行模型调用和工具调用，教学端提供提示词、工具声明、步骤函数和校验。接口、步骤协议和重试在[教学执行器与工具接入](08-teaching-executor.md)单列。T1、T2 与 B3、B6 都依赖它。 |
 | AgentArts 平台接入与部署（T6） | **暂缓** | 平台审核阻塞。部署、凭据、传输适配和平台验收留在[教学执行器与工具接入](08-teaching-executor.md)的平台小节与[控制台配置](../../platform/agentarts-deployment.md)。解除条件：平台审核通过并能部署两个工作流。恢复时由平台节点承担执行器角色，教学端资产与业务结构不变。 |
 | 资料整理与知识点入库 | **设计完成** | 异构资料规范化成统一 Markdown 记录、去重合并、知识点对齐和关系候选的设计已定，见[资料整理与知识点入库](../design/record-normalization-draft.md)。后端做抽取与存储，keeper 做整理判断。T4 与 B2 都要实现。 |
-| 契约变更的样例与实现同步 | **待同步** | 契约把知识点提升为节点的 `knowledge_points`（带稳定 ID）、关系类型补 `shared_concept`、工具扩到十二个。`docs/development/examples.json` 和代码分支 `teaching/examples.json` 里的 `key_points`、`relation_kind`、`tool_cases` 要一起改，`teaching/workflow.py` 的节点校验和 `teaching_tools.py` 的 `TOOLS`/`TASKS` 同步改。改完重跑 `python -B -m unittest discover -s teaching/tests`。 |
+| 契约变更的样例与实现同步 | **待同步** | 契约把知识点提升为节点的 `knowledge_points`（带稳定 ID）、关系类型补 `shared_concept`、工具扩到十二个、正文改 Obsidian 原生写法。`docs/development/examples.json` 和代码分支 `teaching/examples.json` 里的 `key_points`、`relation_kind`、`tool_cases` 要一起改，`teaching/workflow.py` 的节点校验和 `teaching_tools.py` 的 `TOOLS`/`TASKS` 同步改，改完重跑 `python -B -m unittest discover -s teaching/tests`。由代码负责人执行，文档侧已定稿。 |
 | 扫描版 PDF 导入 | **设计中** | 按页由视觉模型识读，保留页码和原图，OCR 作可选兜底。[补充设计](../design/node-concept-draft.md#教材文件预处理的补充设计) |

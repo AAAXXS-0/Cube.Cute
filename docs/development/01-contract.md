@@ -4,7 +4,7 @@
 
 ## 对象和引用
 
-应用 ID 为不透明字符串。长期引用一律带整数 `revision`，从 1 开始。同一对象正文变更后产生新版本。时间用 UTC ISO 8601，展示时按用户当地时间换算。教学文本可用 Markdown。
+应用 ID 为不透明字符串。长期引用一律带整数 `revision`，从 1 开始。同一对象正文变更后产生新版本。时间用 UTC ISO 8601，展示时按用户当地时间换算。教学文本用 Obsidian 兼容的 Markdown：正文用 `[[wikilink]]` 表达库内关联，元数据放 YAML front matter，出处不进正文。写法见[资料整理与知识点入库](../design/record-normalization-draft.md)。
 
 | 对象 | 主要字段 | 行为 |
 | --- | --- | --- |
@@ -89,7 +89,7 @@
 | GET `/nodes/:id/related` | 可选 `after` 用来增量查询 | keeper 提示、解释与引用，含 `suggested/retracted/dismissed` 状态。 |
 | POST `/suggestions/:id/decisions` | `decision` 为 `adopt/dismiss`，路线修订接受时带 `base_revision` | 采纳结果。候选生成正式节点及映射，路线变更提交新版本，关联提示可关闭。 |
 | PATCH `/milestones/:id` | `base_revision, outcome?, status?, evidence_refs?` | 更新后的里程碑。 |
-| GET `/exports/markdown` | `graph_id`，可选 `node_id` | UTF-8 Markdown 下载，包含选定范围内的用户笔记、已保存表达和必要出处。 |
+| GET `/exports/markdown` | `graph_id`，可选 `node_id` | 一个可直接用 Obsidian 打开的 vault 目录（UTF-8），包含选定范围内的用户笔记、已保存表达、知识点和必要出处。关系以 wikilink 和 front matter 表达。 |
 
 以后台任务为主要结果的操作使用 202。同步新建对象可返回 201 并附后续任务 ID。常用校验失败使用 422 `INVALID_INPUT`。409 可用 `FOCUS_CHANGED/EXAM_LOCKED/REVISION_CONFLICT/IDEMPOTENCY_CONFLICT/ATTEMPT_CLOSED`。无效或不可见的引用使用 404 `REF_UNAVAILABLE`，待补材料的任务给出 `NEEDS_SOURCE` 以及缺失范围。结果只在学习者可以访问的图和记录下读取。前端遇版本冲突刷新当前状态，保留用户未提交的文本。
 

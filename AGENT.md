@@ -231,6 +231,18 @@
 - **对话分支不单设对象**。它已在后续讨论中并入节点和基于焦点的上下文管理，product-outline 里遗留的「对话分支是否需要独立入口」已清掉。
 - **检索召回首版即提供语义检索**。用户换一种说法时关键词会漏掉，跨课程关联依赖语义召回。关系类型、前置方向、概念是否等价、两条反馈是不是同一个误解，都由模型读原文判断，不由相似分数决定（design-review-02 §4）。
 
+## 2026-12-07 知识库按 Obsidian 原生写法
+
+整理产出的 Markdown 直接按 Obsidian 语法写，不做二次转换，库落盘后用 Obsidian 打开即可看到知识图谱。
+
+- 关系必须落成 `[[wikilink]]` 和 front matter 键（`prerequisite` / `shared_concept` / `analogy` / `related`），图谱才有边。此前「元数据单独一段、正文保持纯文本」的写法会让 Obsidian 只看到一堆孤岛笔记，已改掉。
+- 粒度：一个知识点一篇笔记，一个节点一篇 MOC 笔记，每条记录一篇笔记挂在节点目录下。未采纳的灰色候选也生成笔记，Obsidian 把指向它的链接显示成未解析节点，正好对应灰色候选。
+- `id` 放 front matter，跨版本稳定。文件名用标题，重命名时由应用同步更新库内 wikilink 并把旧标题写进 `aliases`。重名时文件名加稳定后缀，链接写 `[[文件名|标题]]`。
+- 外部出处用普通链接或 front matter 的 `sources`，不用 wikilink，避免和库内链接混在一起。出处和引用仍不进正文。
+- 存疑位置用 callout 而不是 HTML 注释，人在 Obsidian 里能直接看到。
+- 导出即落盘：一图一个 vault，Obsidian 直接打开，不需要导入步骤。双向同步仍留待后续，方向从「单向导出」变成「库本身就是 Obsidian 格式」。
+- `read_reference` 给模型时同时给 wikilink 原文和解析后的引用列表，解析按 front matter 的 `id` 优先、其次按文件名。
+
 ## 三人开发交接
 
 从 [README](README.md) 找到三份任务书、共用开发契约、联调数据和验收流程。[设计索引](docs/design/design-index.md) 可回查原设计，用于开发的默认技术选型及待验证项见[共同起步](docs/development/00-start.md)。
