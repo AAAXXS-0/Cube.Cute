@@ -1,14 +1,19 @@
-"""Emit fixtures, validate saved results, or call a published AgentArts workflow."""
+"""Run teaching tasks locally, serve application workers, or call an AgentArts deployment."""
 
 import argparse
 from copy import deepcopy
+from datetime import datetime, timezone
 from pathlib import Path
 import sys
+from time import perf_counter
 
+from .http_service import create_server
+from .local_runner import LOCAL_WORKFLOW_VERSION, execute_workflow
+from .model_client import ChatModel
 from .platform_adapter import decode_result, invoke, make_body
 from .platform_adapter import read_sse as read_sse
 from .teaching_tools import check_citations, teaching_config, tool_evidence, tool_names
-from .workflow import dump, load_object, require, validate_response
+from .workflow import dump, load_object, request_input, require, response, validate_response
 
 
 ROOT = Path(__file__).resolve().parent
@@ -145,7 +150,82 @@ def check_case(name, case, observed):
         require(want_refs == used_refs, "FIXTURE_BRANCH_REF_MISMATCH", "result.used_refs", "续学未使用对照样例所要求的支线记录版本。")
 
 
+def mock_workflow(request, available):
+    workflow = request.get("workflow")
+    require(workflow in ("textbook_plan", "resume_branch"), "UNKNOWN_WORKFLOW", "workflow", "未知的工作流。")
+    data = request_input(request, workflow)
+    for case in available.values():
+        fixture = case["request"]
+        if fixture["workflow"] == workflow and fixture["input"] == data:
+            return {**deepcopy(case["expected"]), "request_id": request["request_id"]}
+    return response(workflow, request["request_id"], "failed", issues=[{
+        "code": "MOCK_CASE_NOT_FOUND", "message": "请求与现有联调样例不匹配，请选择样例或接入真实模型。",
+    }])
+
+
+def execute_command(args):
+    if bool(args.case) == bool(args.request_file):
+        raise ValueError("请给出一个联调样例名，或使用 --request-file 传业务请求。")
+    available = cases() if args.case or args.mock else {}
+    case = available.get(args.case)
+    if args.case:
+        if case is None:
+            raise ValueError(f"未知联调样例 {args.case}，可用 python -m agentarts.run cases 查看。")
+        request = case["request"]
+    elif args.request_file == "-":
+        request = load_object(sys.stdin.buffer.read().decode("utf-8-sig"), "stdin")
+    else:
+        request = read_json(args.request_file)
+
+    started = perf_counter()
+    calls = []
+    if args.mock:
+        result = mock_workflow(request, available)
+        mode, model_name = "mock", None
+    else:
+        model = ChatModel.from_env()
+        mode, model_name = "local_model", model.name
+        result = execute_workflow(request, model, on_model_call=calls.append)
+    if args.receipt:
+        receipt = {"mode": mode, "workflow_version": LOCAL_WORKFLOW_VERSION, "model": model_name,
+                   "observed_at": datetime.now(timezone.utc).isoformat(),
+                   "duration_ms": round((perf_counter() - started) * 1000), "model_calls": calls,
+                   "request": request, "response": result}
+        Path(args.receipt).write_text(dump(receipt) + "\n", encoding="utf-8")
+    if case is not None:
+        check_case(args.case, case, result)
+    return dump(result)
+
+
+def serve_command(args):
+    if args.mock:
+        available = cases()
+
+        def execute(request, **_):
+            return mock_workflow(request, available)
+
+        mode = "mock"
+    else:
+        model = ChatModel.from_env()
+
+        def execute(request, **options):
+            return execute_workflow(request, model, **options)
+
+        mode = "local_model"
+    with create_server(args.host, args.port, execute, mode=mode) as server:
+        print(f"Teaching service ({mode}) listening on http://{args.host}:{server.server_port}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
 def run(args):
+    if args.command == "execute":
+        return execute_command(args)
+    if args.command == "serve":
+        serve_command(args)
+        return None
     if args.command == "teaching-config":
         return dump(teaching_config(args.role, args.operation))
     if args.command == "tool-replay":
@@ -192,6 +272,15 @@ def cli():
     verify.add_argument("case")
     verify.add_argument("response")
     verify.add_argument("--result-path")
+    local = sub.add_parser("execute", help="run a teaching workflow with the configured model")
+    local.add_argument("case", nargs="?")
+    local.add_argument("--request-file", help="read a business request from a JSON file or - for stdin")
+    local.add_argument("--mock", action="store_true", help="use exact fixture responses for local integration")
+    local.add_argument("--receipt")
+    service = sub.add_parser("serve", help="start the HTTP endpoint used by the application worker")
+    service.add_argument("--host", default="127.0.0.1")
+    service.add_argument("--port", type=int, default=8787)
+    service.add_argument("--mock", action="store_true", help="use exact fixture responses for local integration")
     remote = sub.add_parser("invoke", help="call a published deployment using its environment configuration")
     remote.add_argument("case")
     remote.add_argument("--result-path")
@@ -201,7 +290,9 @@ def cli():
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
     try:
-        print(run(args))
+        output = run(args)
+        if output is not None:
+            print(output)
     except (OSError, UnicodeError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 1

@@ -1,26 +1,61 @@
 # 教学实现与本地联调
 
-本目录包含 `textbook_plan` 和 `resume_branch` 的处理步骤、提示词、工具声明和结果校验。应用负责学习图的发布、焦点切换、重试幂等和记录写入。任务书与教学契约见 `docs` 分支的 `study-agent-teaching-agentarts/docs/development/`。
+`textbook_plan` 和 `resume_branch` 由本地教学服务执行，按共用契约接收请求和返回结果。应用后端负责学习图发布、焦点切换、版本保存及重试幂等。任务书、契约及开发进度在 `docs` 分支的 `study-agent-teaching-agentarts/docs/development/`。
 
-当前可从本地复跑处理步骤和模拟模型输出。自用版 T1–T4 复用 `workflow.py`、`teaching_tools.py` 和提示词接可用的真实模型及应用任务。进度在 `docs` 分支的 `07-progress.md` 更新。
+教材编排先检查范围，再逐节分析，全局编排后独立解题并对照验收。草案有可修补问题时，修补一次再重新验收。支线续学从应用传入的焦点和原文版本出发，返回讲解、下一步和实际使用的出处。
 
-## 本地复跑
+## 启动与实跑
 
 在 `Cube.Cute` 根目录用 Python 3.9 或以上版本执行。依赖均为标准库。
+
+配置可访问的 Chat Completions 兼容模型。基础地址含 `/v1` 或服务自身的 API 前缀。需要鉴权时设置 `TEACHING_MODEL_API_KEY`。`TEACHING_MODEL_TIMEOUT_SECONDS` 默认每次模型调用 120 秒。模型接口没有 JSON mode 时可设 `TEACHING_MODEL_JSON_MODE=0`，输出仍按业务规则解析。变量见 [local.env.example](local.env.example)。使用 Ollama 时，地址可填 `http://127.0.0.1:11434/v1`。 [Ollama 接口文档](https://docs.ollama.com/api/openai-compatibility)
+
+```powershell
+$env:TEACHING_MODEL_BASE_URL = 'http://127.0.0.1:11434/v1'
+$env:TEACHING_MODEL = '<已可调用的模型名>'
+python -B -m agentarts.run execute resume --receipt resume-local.json
+python -B -m agentarts.run execute resume-alt --receipt resume-alt-local.json
+python -B -m agentarts.run execute textbook --receipt textbook-local.json
+python -B -m agentarts.run execute textbook-missing --receipt textbook-missing-local.json
+python -B -m agentarts.run serve
+```
+
+`execute --request-file <文件>` 可接实际业务 JSON，传 `-` 则读 UTF-8 标准输入。`--receipt` 保存原请求、结果、调用模式、流程版本和各阶段的模型及耗时。`execute <样例> --mock` 与 `serve --mock` 用固定样例联调。产品验收使用真实模型的回执与应用结果。
+
+如果只有 Codex 内置的 Python，可将命令里的 `python` 换成 `& $teachingPython`。
+
+```powershell
+$teachingPython = Join-Path $env:USERPROFILE '.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe'
+```
+
+## 应用后端接入
+
+服务默认监听 `127.0.0.1:8787`。`GET /health` 返回当前调用模式和流程版本。应用 worker 将原业务 JSON 发给 `POST /workflows`，直接读回含原 `request_id` 的结果。HTTP 200 时根据 `outcome` 处理成功、待补材料和运行失败。
+
+```powershell
+$requestJson = python -B -m agentarts.run fixture resume
+Invoke-RestMethod -Uri 'http://127.0.0.1:8787/workflows' -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($requestJson))
+```
+
+长教材可调用 `POST /workflows/events`。请求体为 `{request, section_analyses}`，`request` 是原业务请求，首次可省略 `section_analyses`。响应为 UTF-8 NDJSON，每行一个 `{event, data}` 对象。
+
+| 事件 | 应用 worker 读到的内容 |
+| --- | --- |
+| `started` | 调用模式和流程版本 |
+| `model_call` | 模型、阶段、耗时及适用时的 `section_id` 和错误码 |
+| `section` | 一节的分析产物或校验问题，带目标、意图及来源版本 |
+| `result` | 原业务结果，供应用独立核对和发布 |
+| `error` | 已开始传输后发现的请求校验问题 |
+
+按任务与 `section_id` 保存收到的 `section.data`。超时、断开或结果标记可重试时，用原冻结请求和已保存的分节产物重试。教学服务只复用与本轮目标、意图和来源定位匹配且有效的分析。应用收到完整 `result` 后，核对请求、归属和引用版本，再按任务幂等写入。通过进程内调用接入时，见 [execute_workflow](local_runner.py) 的 `analysis_json` 和 `on_section`。
+
+## 联调样例
 
 ```powershell
 python -B -m unittest discover -s agentarts/tests -v
 python -B -m agentarts.run cases
-python -B -m agentarts.run fixture textbook
-python -B -m agentarts.run fixture resume-alt
-```
-
-如果当前桌面环境的 Python 在 Codex bundled runtime 里，可用该解释器执行。
-
-```powershell
-$teachingPython = Join-Path $env:USERPROFILE '.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe'
-& $teachingPython -B -m unittest discover -s agentarts/tests -v
-& $teachingPython -B -m agentarts.run fixture resume
+python -B -m agentarts.run execute textbook-missing --mock
+python -B -m agentarts.run execute resume-alt --mock
 ```
 
 `fixture` 默认打印业务请求，`--format expected` 打印用于 mock 的合成预期。用 `verify <样例> <响应文件>` 校验保存的结果。
@@ -36,7 +71,7 @@ $teachingPython = Join-Path $env:USERPROFILE '.cache\codex-runtimes\codex-primar
 
 7 天路线和 3 天清单用例沿用任务书规则。清单的工作流 `result` 以 `{kind, items, note_md}` 交付，应用补自己的 `graph_id`。接入时由后端按共用契约核对这一映射。命令和测试读取本分支的[样例快照](examples.json)，短教材在 [fixtures](fixtures/network-mini-textbook.md)。
 
-本地测试覆盖独立验题、修补后再验收、来源和版本、路线与活动结构，以及合成的 HTTP 和 SSE 响应。T4 的教学提示词在 [teacher-keeper.md](prompts/teacher-keeper.md)。[补充用例](fixtures/teaching-cases.json) 包含 merge、Keeper 复核、考中规则回应、勘误、作废和考后复盘，配合 `examples.json` 里的 `goal_flow`、`feedback_case`、`keeper_case` 联调。
+本地测试覆盖独立验题、修补后再验收、章节重试、来源版本、路线与活动结构。模型传输测试用本机模拟模型接口，验证请求、故障及重试。T4 的教学提示词在 [teacher-keeper.md](prompts/teacher-keeper.md)。[补充用例](fixtures/teaching-cases.json) 包含 merge、Keeper 复核、考中规则回应、勘误、作废和考后复盘，配合 `examples.json` 里的 `goal_flow`、`feedback_case`、`keeper_case` 联调。
 
 ## T4 教学工具
 
