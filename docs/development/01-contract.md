@@ -108,7 +108,9 @@
 
 ## 教学任务调用
 
-应用向可替换的教学服务传共用请求，按业务结构和引用规则验证结果。mock 联调可返回同契约的样例，产品验收接可用的真实模型服务。本地传输见[本地教学服务接入](08-teaching-service-integration.md)，平台传输暂缓。
+应用后端执行模型调用和工具调用，按教学端给出的系统提示词、工具声明和步骤协议完成一次教学任务，再按业务结构和引用规则验证结果。业务请求和结果包的结构不随执行位置变化。mock 联调可用教学端样例，产品验收接可用的真实模型服务。声明与步骤协议见[教学执行器与工具接入](08-teaching-executor.md)，平台执行暂缓。
+
+两个工作流由后端按步骤协议驱动：教学端的步骤函数给出下一步要生成的提示词、上下文和可用工具，后端调模型、跑工具、累积分节产物，直到拿到业务结果包。
 
 ```json
 {
@@ -130,11 +132,11 @@
 
 ## 其他教学操作的最小返回
 
-这些操作使用可配置的教学服务。应用传事件版本、焦点与目标、允许引用的原文及明确的操作意图。首版按下表先接通稳定业务字段。
+这些操作由应用后端执行模型循环。应用传事件版本、焦点与目标、允许引用的原文及明确的操作意图，教学端按 `role/operation` 给出系统提示词和本次可用的工具声明。首版按下表先接通稳定业务字段。
 
 Teacher 与 keeper 共用学习记录检索及版本读取。Teacher 的公开搜索和来源核对也由应用工具提供。工具名称、参数、可用场景与负责方见[工具契约](06-agent-tools.md)。
 
-| 操作 | 教学服务返回并由应用核对 |
+| 操作 | 模型输出并由应用核对 |
 | --- | --- |
 | 普通问答与核查 | `reply_md, used_refs, feedback, evidence, suggestions`。可无核查或证据。反馈项给 `target_record_ref, category, severity, anchor_quote, hint_md, explanation_md?, refs`。证据只指真实表现和存在的目标。应用写入后，任务返回 `record_ref, used_refs, feedback_refs, evidence_ids, suggestion_ids`，相应列表可以为空。 |
 | 关联与回看 | `target_node_ref, source_ref, relation_kind, reason_md`。关系可用 `prerequisite/analogy/related`。应用补提示 ID 与状态。Teacher 复核按提示 ID 提出可选的 `correction_md`，应用校验当时的节点和出处。 |
