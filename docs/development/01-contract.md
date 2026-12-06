@@ -13,9 +13,9 @@
 | 学习目标 | `id, text` | 一条可以观察的学习要求，例如「能用 TTL 判断缓存条目是否已过期」。目标请求与证据可通过节点版本和目标 ID 精确对齐。掌握证据挂在目标上。 |
 | 知识点 | `id, title, source_refs` | 节点内的内容单元，一个节点可以有多个。ID 稳定，跨节点、跨图可引用。跨课程关联挂在知识点上，关联的是内容而不是某次学习过程。资料整理产出的知识点与教材主线里的知识点按语义对齐，不按标题字符串。 |
 | 阅读安排 | `intro_md, steps, source_refs` | 主线和预备候选带实际学习材料入口。步骤可短到一两段。临时支线按原问题先起步，内容可随问答补充。 |
-| 路线与关系 | `id, revision, graph_id, kind, title, node_ids, counted_node_ids, edges` | `kind` 为 `full/core/limited`。顺序由 `node_ids` 表达。关系由边单独表达，`kind` 为 `prerequisite/related`，前者必有方向和理由且无环。章节可自由起步，路线推荐顺序只负责导航。 |
+| 路线与关系 | `id, revision, graph_id, kind, title, node_ids, counted_node_ids, edges` | `kind` 为 `full/core/limited`。顺序由 `node_ids` 表达。关系由边单独表达，`kind` 为 `prerequisite/related`，前者必有方向和理由且无环。章节可自由起步，路线推荐顺序只负责导航。`core` 路线相对稳定；备考、按周跟课或限时初学另排 `limited`，完整编排与原核心路线继续保留。 |
 | 跨图关系 | `id, relation_kind, from_node_ref, from_knowledge_point_id?, to_node_ref, to_knowledge_point_id?, reason_md, source_refs, status` | `relation_kind` 为 `prerequisite/shared_concept/analogy/related`。`shared_concept` 指两门课在各自语境里使用同一基础概念，需保留语境和来源。`status` 为 `suggested/retracted/dismissed`。关系挂在知识点上；只连节点时两个知识点字段留空。 |
-| 学习记录 | `id, graph_id, node_id, revision, kind, body_md, refs, created_at` | 类型至少有 `note/question/answer/explanation/exercise/feedback/branch_summary/merge_summary/exam_review/imported`。`imported` 是资料整理入库的记录，见[资料整理与知识点入库](../design/record-normalization-draft.md)。正文归提交当时的焦点。修改后的正文、反馈和跨节点引用可分别回查。 |
+| 学习记录 | `id, graph_id, node_id?, revision, kind, body_md, refs, created_at` | 类型至少有 `note/question/answer/explanation/exercise/feedback/branch_summary/merge_summary/exam_review/imported`。`imported` 是资料整理入库的记录，挂在图级、`node_id` 为空，见[资料整理与知识点入库](../design/record-normalization-draft.md)。其余类型归提交当时的焦点，`node_id` 必填。修改后的正文、反馈和跨节点引用可分别回查。 |
 | 节点完成 | `node_id, marked_at` | 每位学习者每个节点一份可取消的标记。相同节点在各路线共用此标记。 |
 | 掌握证据 | `id, target_node_ref, objective_id, record_ref, independence, demonstrated, assessment_md` | `independence` 为 `unaided/with_reference/with_hint`。`demonstrated` 写实际展示的能力，例如执行、解释、迁移或回忆。可以引用其他节点的独立表现。已有提示后的修订记录在反馈状态，独立掌握仍待新证据。 |
 | 候选 | `id, graph_id, parent_candidate_id?, anchor_node_id?, based_on_refs, preparation, reason_md, source_refs, recommended, status` | `status` 为 `proposed/adopted/dismissed`。准备内容含标题、目标、引入、阅读步骤、知识点、活动；知识点带稳定 ID，采纳后沿用到正式节点。被采纳时可返回对应正式 `node_id`。 |
@@ -62,7 +62,7 @@
 | --- | --- |
 | 发布完整或限时路线 | `{ kind: "published_routes", graph_id, route_refs }` |
 | 原图加教材或修订，等用户采纳 | `{ kind: "route_proposal", graph_id, suggestion_id, base_route_ref?, preview }`。预览展示复用、扩展、新增及范围检查。 |
-| 不足一周的限时清单 | `{ kind: "study_checklist", graph_id, items, note_md }`。每项含标题、建议理由和来源。 |
+| 不足一周的限时清单 | `{ kind: "study_checklist", graph_id, items, note_md }`。每项含标题、建议理由和来源。来源可以是教材、公开资料或公开视频；推荐视频时按可核查的标题、分集和时长说明依据，不把视频标题里的通过承诺当依据。 |
 | 目标入口准备完成 | `{ kind: "goal_prepared", graph_id, milestone_id, candidate_ids }` |
 
 ## HTTP 约定
@@ -73,7 +73,7 @@
 | --- | --- | --- |
 | GET `/workspace` | 可选查询 `graph_id, node_id` 表示浏览 | `focus, graphs, graph?, node?, routes, jobs, candidates, milestones, completions, route_progress`。带浏览参数时追加该节点及其学习材料索引。导入草稿只返回任务状态。每条进度有 `route_id, completed_count, counted_count`。 |
 | POST `/graphs` | `mode, title, goal, origin_ref?` | 新图和下一步。可重复回到稍后继续填写的图。 |
-| POST `/graphs/:id/sources` | multipart `file`，可选 `purpose` 为 `textbook/assessment/supplement` | `source_ref` 与解析状态。每文件独立上传。 |
+| POST `/graphs/:id/sources` | multipart `file`，可选 `purpose` 为 `textbook/assessment/supplement/records` | `source_ref` 与解析状态。每文件独立上传。`records` 走资料整理，产出 `imported` 记录、知识点和关系候选，不进主线编排；教材附带的补充资料也走整理。 |
 | POST `/graphs/:id/plans` | `intent, source_refs, scope?, days_available?, assessment_md?, base_route_ref?`。`intent` 为 `full/limited/goal/add_textbook/revise`。已有路线的修订带基准引用。 | 202 与任务。目标入口可传空材料列表，学习目标来自学习图。 |
 | GET `/jobs/:id` / POST `/jobs/:id/retry` | retry 可补 `source_refs` | 任务及阶段，或新任务 ID。重放已成功任务回原结果。 |
 | POST `/focus/start` | `node_id, expected_focus_revision, checkpoint?` | `focus` 和起步所用的节点版本。 |
@@ -86,7 +86,7 @@
 | POST `/teacher/messages` | `message_md, expected_focus_revision, refs, intent?`。意图可为 `ask/check/practice/suggest_next` | 提问 `record_ref`，答复 `job_id`。最终由任务回教学记录、引用及可用的反馈或建议。`intent` 可帮助路由，实际教学策略由 teacher 决定。 |
 | GET `/nodes/:id/records` | 可选 `cursor` | 分页的教学、活动及记录索引，含证据、合并和支线返回事件链接。 |
 | GET `/refs` | `kind,id,revision`，定位参数按引用类型 | 该版本的内容、可用定位及附件入口。阅卷和开考规则对全部读取路径生效。 |
-| GET `/nodes/:id/related` | 可选 `after` 用来增量查询 | keeper 提示、解释与引用，含 `suggested/retracted/dismissed` 状态。 |
+| GET `/nodes/:id/related` | 可选 `after` 用来增量查询 | keeper 提示、解释与引用，每条含 `hint_id, relation_kind, target_node_ref, knowledge_point_id?, reason_md, source_refs, status`，`status` 为 `suggested/retracted/dismissed`。 |
 | POST `/suggestions/:id/decisions` | `decision` 为 `adopt/dismiss`，路线修订接受时带 `base_revision` | 采纳结果。候选生成正式节点及映射，路线变更提交新版本，关联提示可关闭。 |
 | PATCH `/milestones/:id` | `base_revision, outcome?, status?, evidence_refs?` | 更新后的里程碑。 |
 | GET `/exports/markdown` | `graph_id`，可选 `node_id` | 一个可直接用 Obsidian 打开的 vault 目录（UTF-8），包含选定范围内的用户笔记、已保存表达、知识点和必要出处。关系以 wikilink 和 front matter 表达。 |
