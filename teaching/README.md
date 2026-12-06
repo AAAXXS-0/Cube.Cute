@@ -1,12 +1,20 @@
 # 教学实现与本地联调
 
-`textbook_plan` 和 `resume_branch` 由本地教学服务执行，按共用契约接收请求和返回结果。应用后端负责学习图发布、焦点切换、版本保存及重试幂等。任务书、契约及开发进度在 `docs` 分支的 `docs/development/`。
+`teaching` 提供系统提示词、工具声明、步骤函数和校验规则。产品路径上的模型调用和工具调用由应用后端执行，本包不运行模型、不持有学习状态、不碰应用数据。`local_runner.py` 是同一套步骤函数的进程内客户端，只用于自测和复跑。应用后端负责模型与工具调用、学习图发布、焦点切换、版本保存及重试幂等。任务书、契约及开发进度在 `docs` 分支的 `docs/development/`，交接协议见 `08-teaching-executor.md`。
 
 教材编排先检查范围，再逐节分析，全局编排后独立解题并对照验收。草案有可修补问题时，修补一次再重新验收。支线续学从应用传入的焦点和原文版本出发，返回讲解、下一步和实际使用的出处。
 
-## 启动与实跑
+## 当前代码与目标形态
 
-在 `Cube.Cute` 根目录用 Python 3.9 或以上版本执行。依赖均为标准库。
+`serve` 目前仍是旧形态：`POST /workflows` 由教学端跑完模型再返回结果。按 `08-teaching-executor.md`，要改成声明与步骤接口，模型调用交给后端。待改清单：
+
+- `http_service.py` 的 `/workflows`、`/workflows/events` 换成 `/config`、`/steps`、`/validate`。
+- `local_runner.py` 里「步骤 → 提示词」的映射改成由步骤函数返回 `prompt`、`context_json` 和 `tools`，驱动方只按 `action` 推进。
+- `model_client.py` 只保留给离线自测，不再是产品路径。
+
+## 离线自测与实跑
+
+在 `Cube.Cute` 根目录用 Python 3.9 或以上版本执行。依赖均为标准库。以下命令是教学端自测和复跑，不是产品路径。
 
 配置可访问的 Chat Completions 兼容模型。基础地址含 `/v1` 或服务自身的 API 前缀。需要鉴权时设置 `TEACHING_MODEL_API_KEY`。`TEACHING_MODEL_TIMEOUT_SECONDS` 默认每次模型调用 120 秒。模型接口没有 JSON mode 时可设 `TEACHING_MODEL_JSON_MODE=0`，输出仍按业务规则解析。变量见 [local.env.example](local.env.example)。使用 Ollama 时，地址可填 `http://127.0.0.1:11434/v1`。 [Ollama 接口文档](https://docs.ollama.com/api/openai-compatibility)
 
@@ -28,26 +36,22 @@ python -B -m teaching.run serve
 $teachingPython = Join-Path $env:USERPROFILE '.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe'
 ```
 
-## 应用后端接入
+## 与应用后端交接
 
-服务默认监听 `127.0.0.1:8787`。`GET /health` 返回当前调用模式和流程版本。应用 worker 将原业务 JSON 发给 `POST /workflows`，直接读回含原 `request_id` 的结果。HTTP 200 时根据 `outcome` 处理成功、待补材料和运行失败。
+服务默认监听 `127.0.0.1:8787`，只监听回环、不做鉴权。进程无状态，可随时重启或更换模型。
 
-```powershell
-$requestJson = python -B -m teaching.run fixture resume
-Invoke-RestMethod -Uri 'http://127.0.0.1:8787/workflows' -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($requestJson))
-```
+| 方法及路径 | 输入 | 输出 |
+| --- | --- | --- |
+| GET `/health` | 无 | `{ data: { mode, teaching_version } }` |
+| POST `/config` | `{ role, operation }` | `{ data: { system_prompt, tools } }`，`tools` 每项含 `name, description, parameters` |
+| POST `/steps` | `{ step, payload_json, ...inputs }` | `{ data: { action, ... } }` |
+| POST `/validate` | `{ kind, request, output }` | `{ data: { outcome, issues } }` |
 
-长教材可调用 `POST /workflows/events`。请求体为 `{request, section_analyses}`，`request` 是原业务请求，首次可省略 `section_analyses`。响应为 UTF-8 NDJSON，每行一个 `{event, data}` 对象。
+`/steps` 是纯函数，同输入同输出，不调模型、不读应用数据。`action` 为 `generate` 时返回 `prompt`、`context_json`、`tools` 和可选的 `section_id`，由后端调模型、跑工具，把生成文本作为下一步输入；`action` 为 `done` 时带 `result_json`；`action` 为 `needs_source` 时按契约返回待补件范围。
 
-| 事件 | 应用 worker 读到的内容 |
-| --- | --- |
-| `started` | 调用模式和流程版本 |
-| `model_call` | 模型、阶段、耗时及适用时的 `section_id` 和错误码 |
-| `section` | 一节的分析产物或校验问题，带目标、意图及来源版本 |
-| `result` | 原业务结果，供应用独立核对和发布 |
-| `error` | 已开始传输后发现的请求校验问题 |
+`prepare_textbook` 返回的 `section_inputs` 由后端逐节驱动：每节一次 `generate`，再调 `append_analysis` 归一化，后端累积 `analysis_json`。分节之间没有依赖，后端可并行，也可按节落盘后单独重跑。进程内自测见 [execute_workflow](local_runner.py) 的 `analysis_json` 和 `on_section`。
 
-按任务与 `section_id` 保存收到的 `section.data`。超时、断开或结果标记可重试时，用原冻结请求和已保存的分节产物重试。教学服务只复用与本轮目标、意图和来源定位匹配且有效的分析。应用收到完整 `result` 后，核对请求、归属和引用版本，再按任务幂等写入。通过进程内调用接入时，见 [execute_workflow](local_runner.py) 的 `analysis_json` 和 `on_section`。
+后端执行器发进度事件 `started / model_call / section / result / error`，只作进度通知，唯一权威结果是最终业务结果包。断点存在应用侧，按任务和 `section_id` 保存。教学端只复用与本轮目标、意图和来源定位匹配且有效的分节分析。
 
 ## 联调样例
 
@@ -75,7 +79,7 @@ python -B -m teaching.run execute resume-alt --mock
 
 ## T4 教学工具
 
-按 `docs` 分支的 `06-agent-tools.md` 启用对应工具。`teaching_config(role, operation)` 生成系统提示词与四个工具中本任务可用的函数声明，声明含 `name, description, parameters`。后端将声明交给模型 provider，并用本次教学任务的学习者、焦点和资料范围执行真实工具处理器。工具调用成功后，应用按契约登记本次可引用的版本和位置。
+按 `docs` 分支的 `06-agent-tools.md` 启用对应工具。`teaching_config(role, operation)` 生成系统提示词与四个工具中本任务可用的函数声明，声明含 `name, description, parameters`。后端执行器把声明交给模型，用本次教学任务的学习者、焦点和资料范围执行真实工具处理器。工具调用成功后，应用按契约登记本次可引用的版本和位置。工具在所有生成步骤可用，包括教材编排的分节分析和全局编排。
 
 为教材编排准备公开资料时，从成功的 `read_public_source.data` 取 `ref.id`、`ref.revision`、`ref.locator`、`title`、`url` 和 `accessed_at`，把 `body_md` 存为 `source_catalog` 条目里的 `excerpt_md`。教材工作流据此校验来源的精确版本和位置。
 
@@ -100,4 +104,4 @@ python -B -m teaching.run tool-replay teacher_during_exam
 
 ## 后续恢复平台接入
 
-HTTP 鉴权、部署环境变量、`payload_json` 封装、SSE 解析和回执在 [platform_adapter.py](platform_adapter.py)。恢复接入时读 `docs` 分支的 `platform/agentarts-deployment.md`。继续使用 `teaching.run invoke` 发起平台调用，`fixture --format api` 可打印平台请求体。
+HTTP 鉴权、部署环境变量、`payload_json` 封装、SSE 解析和回执在 [platform_adapter.py](platform_adapter.py)。恢复接入时读 `docs` 分支的 `platform/agentarts-deployment.md`，由平台节点担任执行器角色。继续使用 `teaching.run invoke` 发起平台调用，`fixture --format api` 可打印平台请求体。
