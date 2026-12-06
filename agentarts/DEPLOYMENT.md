@@ -1,6 +1,6 @@
 # AgentArts 控制台接线与部署
 
-以下配置属于单独的[平台接入任务 T5](../study-agent-teaching-agentarts/docs/development/08-agentarts-integration.md)。代码、提示词和配置模板在 `agentarts` 代码分支。下列命令从代码工作树根目录执行。
+状态：暂缓。平台审核通过并能部署两个工作流后再启用，自用版不依赖本文。以下配置属于[平台接入任务 T6](../study-agent-teaching-agentarts/docs/development/08-teaching-service-integration.md)。代码、提示词和配置模板在 `agentarts` 代码分支。下列命令从代码工作树根目录执行。
 
 ## 两个流程的共用配置
 

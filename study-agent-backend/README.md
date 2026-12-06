@@ -1,6 +1,6 @@
 # 学习辅助 Harness · 应用后端开发交接
 
-应用后端 B1–B5 同期开发，涵盖数据与 API、教材与目标式规划、教学工具、自测和联调。各项完成范围登记在[三人开发进度](docs/development/07-progress.md)。平台适配归[独立接入任务](docs/development/08-agentarts-integration.md)。
+应用后端 B1–B5 同期开发，涵盖数据与 API、教材与目标式规划、教学工具、自测和联调。各项完成范围登记在[三人开发进度](docs/development/07-progress.md)。教学服务调用归[本地教学服务接入](docs/development/08-teaching-service-integration.md)，平台适配暂缓。
 
 ## 从这里开工
 

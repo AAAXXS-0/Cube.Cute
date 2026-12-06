@@ -1,6 +1,6 @@
 # 产品与教学开发任务书
 
-你负责 teacher、keeper、教材编排、探索与续学，以及评估和自测中的教学行为。应用团队负责调用、状态和正式发布。T1–T4 同期进入开发，按[共用契约](01-contract.md)和[联调样例](examples.json)接可用模型。开发状态在[三人开发进度](07-progress.md)，平台部署在[AgentArts 平台接入](08-agentarts-integration.md)单列。
+你负责 teacher、keeper、教材编排、探索与续学，以及评估和自测中的教学行为。应用团队负责调用、状态和正式发布。T1–T4 同期进入开发，按[共用契约](01-contract.md)和[联调样例](examples.json)接可用模型。开发状态在[三人开发进度](07-progress.md)，教学服务接入在[本地教学服务接入](08-teaching-service-integration.md)单列，平台部署暂缓。
 
 ## T1 · 教学模型接入与联调
 

@@ -1,6 +1,6 @@
 # 学习辅助 Harness · 产品与教学开发交接
 
-教学端 T1–T4 同期开发，涵盖教材编排、目标式探索、支线续学、核查、关联和自测复盘。按[三人开发进度](docs/development/07-progress.md)接续已有功能。已有实现和复跑命令见 `agentarts` 代码分支的 `agentarts/README.md`。平台部署见[AgentArts 接入任务](docs/development/08-agentarts-integration.md)与[控制台配置](../agentarts/DEPLOYMENT.md)。
+教学端 T1–T4 同期开发，涵盖教材编排、目标式探索、支线续学、核查、关联和自测复盘。按[三人开发进度](docs/development/07-progress.md)接续已有功能。已有实现和复跑命令见 `agentarts` 代码分支的 `agentarts/README.md`。教学服务接入见[本地教学服务接入](docs/development/08-teaching-service-integration.md)；平台部署暂缓，控制台配置留在[控制台配置](../agentarts/DEPLOYMENT.md)。
 
 ## 从这里开工
 
