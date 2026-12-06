@@ -14,6 +14,7 @@
 - `teaching_tools.py` 的 `TOOLS` 从四个扩到 `06-agent-tools.md` 的十二个，分资料与原文、学习状态与证据、关系与提示、焦点与待办四组。
 - `teaching_tools.py` 的 `TASKS` 补 keeper 的新操作：`find_recurring_misconception`、`find_conflict`、`trace_impact`、`normalize_records`。`teacher/ask` 要开放 `search_public_sources`，否则支线里无法判断是否已长成独立课程。
 - `workflow.py` 的节点输出补带稳定 ID 的 `knowledge_points`，替换原来无 ID 的 `key_points`。
+- `normalize_records` 的正文按 Obsidian 原生写法产出：库内关联用 `[[wikilink]]`，关系类型放 front matter 键，稳定 `id` 放 front matter，出处不进正文。规则见 `docs` 分支的 `record-normalization-draft.md`。
 
 ## 离线自测与实跑
 
