@@ -37,6 +37,8 @@
 
 `get_learning_state` 的返回明细：`completion` 是该节点的完成标记；`evidence[]` 每项含 `objective_id, independence, demonstrated, record_ref, assessment_md`；`difficulties[]` 每项含 `feedback_ref, target_record_ref, category, severity, anchor_quote, hint_md, resolved`；`prerequisites[]` 每项含 `node_ref, completed, used_by_objective_id, reason_md`。
 
+`category` 取 `supplement / misunderstanding / error / insufficient_basis`，定义见[共用契约](01-contract.md#焦点记录与学习状态)。条件不足或证据不足以判断时用 `insufficient_basis`，不硬判成前三类。
+
 `search_learner_statements` 的 `matches` 每项含 `record_ref, record_kind, node_ref, branch_origin_ref?, excerpt_md, feedback?, corrected_by_ref?`；`feedback` 含 `ref, category, severity, anchor_quote, hint_md, resolved`。这个工具是「识别重复误解」和「处理跨分支冲突」两个 keeper 职责的基础。查不到只说明这次没找到相关表达，不能据此断定用户没学过或没犯过。
 
 ### 关系与提示

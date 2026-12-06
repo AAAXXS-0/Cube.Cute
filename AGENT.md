@@ -243,6 +243,15 @@
 - 导出即落盘：一图一个 vault，Obsidian 直接打开，不需要导入步骤。双向同步仍留待后续，方向从「单向导出」变成「库本身就是 Obsidian 格式」。
 - `read_reference` 给模型时同时给 wikilink 原文和解析后的引用列表，解析按 front matter 的 `id` 优先、其次按文件名。
 
+## 2026-12-07 反馈类别补 insufficient_basis
+
+反馈类别从三类扩到四类：`supplement / misunderstanding / error / insufficient_basis`。
+
+- 原设计只有前三类，teacher 没有办法表达「条件不足或暂不能判断」。被迫三选一时它会硬判一个类别，这和用户要求的「核查必须足够全面、准确」直接冲突。
+- `insufficient_basis` 用于条件不足、题面歧义或证据不足以判断。`hint_md` 要写清还缺什么条件或哪一步无法判断。
+- 采纳的是第一轮评审假设 C 的候选设计：局部看似错误的句子可能是反证法的临时假设，宁可说判断不了。
+- 这一类不算待修正问题，不影响节点完成或掌握判断，前端显示为「还缺什么」而不是错误标记。
+
 ## 三人开发交接
 
 从 [README](README.md) 找到三份任务书、共用开发契约、联调数据和验收流程。[设计索引](docs/design/design-index.md) 可回查原设计，用于开发的默认技术选型及待验证项见[共同起步](docs/development/00-start.md)。
