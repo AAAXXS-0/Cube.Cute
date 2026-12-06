@@ -11,6 +11,9 @@
 - `http_service.py` 的 `/workflows`、`/workflows/events` 换成 `/config`、`/steps`、`/validate`。
 - `local_runner.py` 里「步骤 → 提示词」的映射改成由步骤函数返回 `prompt`、`context_json` 和 `tools`，驱动方只按 `action` 推进。
 - `model_client.py` 只保留给离线自测，不再是产品路径。
+- `teaching_tools.py` 的 `TOOLS` 从四个扩到 `06-agent-tools.md` 的十二个，分资料与原文、学习状态与证据、关系与提示、焦点与待办四组。
+- `teaching_tools.py` 的 `TASKS` 补 keeper 的新操作：`find_recurring_misconception`、`find_conflict`、`trace_impact`、`normalize_records`。`teacher/ask` 要开放 `search_public_sources`，否则支线里无法判断是否已长成独立课程。
+- `workflow.py` 的节点输出补带稳定 ID 的 `knowledge_points`，替换原来无 ID 的 `key_points`。
 
 ## 离线自测与实跑
 
@@ -79,16 +82,24 @@ python -B -m teaching.run execute resume-alt --mock
 
 ## T4 教学工具
 
-按 `docs` 分支的 `06-agent-tools.md` 启用对应工具。`teaching_config(role, operation)` 生成系统提示词与四个工具中本任务可用的函数声明，声明含 `name, description, parameters`。后端执行器把声明交给模型，用本次教学任务的学习者、焦点和资料范围执行真实工具处理器。工具调用成功后，应用按契约登记本次可引用的版本和位置。工具在所有生成步骤可用，包括教材编排的分节分析和全局编排。
+按 `docs` 分支的 `06-agent-tools.md` 启用对应工具。目标形态是十二个工具分四组：资料与原文、学习状态与证据、关系与提示、焦点与待办。`teaching_config(role, operation)` 生成系统提示词与本任务可用的函数声明，声明含 `name, description, parameters`。后端执行器把声明交给模型，用本次教学任务的学习者、焦点和资料范围执行真实工具处理器。工具调用成功后，应用按契约登记本次可引用的版本和位置。工具在所有生成步骤可用，包括教材编排的分节分析和全局编排。
+
+按场景开放，单次任务实际暴露的工具通常在三到六个之间，不把十二个工具一次交给模型。
 
 为教材编排准备公开资料时，从成功的 `read_public_source.data` 取 `ref.id`、`ref.revision`、`ref.locator`、`title`、`url` 和 `accessed_at`，把 `body_md` 存为 `source_catalog` 条目里的 `excerpt_md`。教材工作流据此校验来源的精确版本和位置。
 
 | 场景 | 开放工具 |
 | --- | --- |
-| Teacher 问答、核查、练习、下一步建议、复核关联、考后复盘 | `search_study_records`、`read_reference` |
-| Keeper 找关联 | `search_study_records`、`read_reference` |
-| Teacher 目标开局、备考、教材补充 | `search_public_sources`、`read_public_source` |
-| 考中规则问答和后台验题 | 使用各自的任务快照 |
+| Teacher 问答、下一步建议 | `search_study_records`、`read_reference`、`get_learning_state`、`search_learner_statements`、`list_relations`、`get_focus_origin`、`search_public_sources` |
+| Teacher 核查 | `read_reference`、`get_learning_state`、`search_learner_statements` |
+| Teacher 主动挑选待核查内容 | `list_pending_expressions` |
+| Teacher 复核关联 | `list_related_hints`、`read_hint` |
+| Teacher 目标开局、备考、教材补充 | `search_public_sources`、`read_public_source`、`list_source_structure` |
+| Keeper 找关联 | `search_study_records`、`search_learner_statements`、`list_relations`、`get_learning_state` |
+| Keeper 重复误解、跨分支冲突、影响面追溯 | `search_learner_statements`、`list_relations` |
+| Keeper 资料整理 | `read_reference`、`list_relations` |
+| 整理与合并 | `read_reference`、`list_relations`、`get_learning_state` |
+| 考中规则问答和后台验题 | 使用各自的任务快照，禁用全部教学检索工具 |
 
 以下命令输出模型配置和 A10 的本地复跑记录。
 
