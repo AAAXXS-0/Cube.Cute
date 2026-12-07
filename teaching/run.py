@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent
 SHARED = ROOT / "examples.json"
 EXTENDED = ROOT / "fixtures" / "workflow-cases.json"
 TEACHING_FIXTURES = ROOT / "fixtures" / "teaching-cases.json"
+DOCS_SHARED = ROOT.parent.parent / "Cube.Cute-docs" / "docs" / "development" / "examples.json"
 
 
 def read_json(path):
@@ -179,6 +180,22 @@ def mock_steps(available):
     return steps
 
 
+def check_examples_command(args):
+    """Compare the shared examples with the docs branch and refuse shadowed tool cases."""
+    docs = Path(args.docs) if args.docs else DOCS_SHARED
+    if not docs.exists():
+        raise ValueError(f"找不到文档仓的共用样例 {docs}，用 --docs 指向 docs/development/examples.json。")
+    mine, theirs = SHARED.read_bytes(), docs.read_bytes()
+    if mine != theirs:
+        same = load_object(mine.decode("utf-8-sig"), str(SHARED)) == load_object(theirs.decode("utf-8-sig"), str(docs))
+        detail = "内容相同但字节不同（编码或换行差异）" if same else "内容不同"
+        raise ValueError(f"teaching/examples.json 与 {docs} 不一致：{detail}。请从文档仓同步。")
+    shadowed = sorted(set(read_json(SHARED)["tool_cases"]) & set(read_json(TEACHING_FIXTURES)["tool_cases"]))
+    if shadowed:
+        raise ValueError("补充用例与共用样例重名，合并后会被遮蔽：" + "、".join(shadowed) + "。请从 fixtures/teaching-cases.json 删除。")
+    return f"共用样例与 {docs} 逐字节一致，补充用例没有遮蔽共用样例。"
+
+
 def read_body(source):
     if source == "-":
         return load_object(sys.stdin.buffer.read().decode("utf-8-sig"), "stdin")
@@ -241,6 +258,8 @@ def run(args):
     if args.command == "validate":
         body = read_body(args.body)
         return dump(protocol_validate(body.get("kind"), body.get("request"), body.get("output")))
+    if args.command == "check-examples":
+        return check_examples_command(args)
     if args.command == "teaching-config":
         return dump(teaching_config(args.role, args.operation))
     if args.command == "tool-replay":
@@ -300,6 +319,8 @@ def cli():
     step.add_argument("body", help="JSON file with the step body, or - for stdin")
     validate = sub.add_parser("validate", help="check a teaching result from a JSON body")
     validate.add_argument("body", help="JSON file with kind, request and output, or - for stdin")
+    check = sub.add_parser("check-examples", help="compare teaching/examples.json with the docs branch copy")
+    check.add_argument("--docs", help="path to docs/development/examples.json")
     remote = sub.add_parser("invoke", help="call a published deployment using its environment configuration")
     remote.add_argument("case")
     remote.add_argument("--result-path")

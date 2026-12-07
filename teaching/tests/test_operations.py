@@ -10,7 +10,6 @@ from teaching.workflow import dump, error_issue
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "fixtures" / "teaching-cases.json"
 SHARED = ROOT / "examples.json"
-DOCS_SHARED = ROOT.parent.parent / "Cube.Cute-docs" / "docs" / "development" / "examples.json"
 
 
 def refs_of(output):
@@ -122,9 +121,11 @@ class Operations(unittest.TestCase):
         verdict = validate_operation(case["role"], case["operation"], case["request"], case["output"])
         self.assertEqual(verdict["issues"][0]["code"], "UNKNOWN_KNOWLEDGE_POINT")
 
-    @unittest.skipUnless(DOCS_SHARED.exists(), "the docs checkout is not next to this workspace")
-    def test_shared_examples_match_the_docs_branch(self):
-        self.assertEqual(SHARED.read_text(encoding="utf-8"), DOCS_SHARED.read_text(encoding="utf-8"))
+    def test_fixtures_never_shadow_a_shared_tool_case(self):
+        """`{**shared, **fixtures}` would silently drop the shared case, so the names must stay apart."""
+        shared = set(read_json(SHARED)["tool_cases"])
+        fixtures = set(read_json(FIXTURES)["tool_cases"])
+        self.assertEqual(shared & fixtures, set())
 
 
 if __name__ == "__main__":

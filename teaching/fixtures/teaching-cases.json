@@ -32,39 +32,6 @@
       ],
       "expected": {"suggestion_count": 0, "reason_md": "旧材料与缓存问题仅有词面重合。"}
     },
-    "teacher_learning_state": {
-      "role": "teacher",
-      "operation": "check",
-      "calls": [
-        {
-          "tool": "get_learning_state",
-          "args": {"node_ref": {"kind": "node", "id": "node_b", "revision": 1}},
-          "response": {"data": {
-            "completion": false,
-            "evidence": [{
-              "objective_id": "obj_ttl_sources", "independence": "with_hint",
-              "demonstrated": "按提示算出到期时刻",
-              "record_ref": {"kind": "record", "id": "rec_ttl_expression", "revision": 2},
-              "assessment_md": "按提示修订后能算出到期时刻，尚无独立表现。"
-            }],
-            "difficulties": [{
-              "feedback_ref": {"kind": "record", "id": "rec_ttl_expression", "revision": 1},
-              "target_record_ref": {"kind": "record", "id": "rec_ttl_expression", "revision": 1},
-              "category": "error", "severity": "high",
-              "anchor_quote": "TTL 从权威数据更新的时刻开始算",
-              "hint_md": "用课文例子中解析器取得旧记录的时刻画起点。",
-              "resolved": true
-            }],
-            "prerequisites": [{
-              "node_ref": {"kind": "node", "id": "node_a", "revision": 1}, "completed": true,
-              "used_by_objective_id": "obj_ttl_sources",
-              "reason_md": "解释旧答案来源需要区分权威数据与递归解析器缓存。"
-            }]
-          }}
-        }
-      ],
-      "expected": {"independent_evidence": false}
-    },
     "keeper_learner_statements": {
       "role": "keeper",
       "operation": "find_recurring_misconception",
@@ -114,37 +81,6 @@
         }
       ],
       "expected": {"occurrences": 2}
-    },
-    "teacher_hint_retraction": {
-      "role": "teacher",
-      "operation": "review_related",
-      "calls": [
-        {
-          "tool": "list_related_hints",
-          "args": {"node_ref": {"kind": "node", "id": "node_b", "revision": 1}, "status": "suggested"},
-          "response": {"data": {"hints": [{
-            "hint_id": "suggestion_wrong_interval", "relation_kind": "prerequisite",
-            "target_node_ref": {"kind": "node", "id": "node_interval", "revision": 1},
-            "knowledge_point_id": "kp_ttl_expiry",
-            "reason_md": "学习 TTL 必须先完成区间表示。",
-            "source_refs": [{"kind": "record", "id": "rec_interval_note", "revision": 1}],
-            "focus_revision_at_creation": 3, "status": "suggested"
-          }]}}
-        },
-        {
-          "tool": "read_hint",
-          "args": {"hint_id": "suggestion_wrong_interval"},
-          "response": {"data": {
-            "hint_id": "suggestion_wrong_interval", "relation_kind": "prerequisite",
-            "reason_md": "学习 TTL 必须先完成区间表示。",
-            "source_refs": [{"kind": "record", "id": "rec_interval_note", "revision": 1}],
-            "focus_at_creation": {"graph_id": "g_network", "node_id": "node_b", "revision": 3},
-            "task_snapshot": {"objective_id": "obj_ttl_sources"},
-            "created_at": "2026-11-22T02:00:00Z"
-          }}
-        }
-      ],
-      "expected": {"decision": "retract"}
     },
     "teacher_pending_expressions": {
       "role": "teacher",
@@ -313,6 +249,16 @@
       "output": {
         "record_ref": {"kind": "record", "id": "rec_ttl_expression", "revision": 2},
         "reason_md": "这段表达刚保存，覆盖了本节点目标里最关键的条件判断。"
+      },
+      "expected": {"outcome": "ok"}
+    },
+    "pick_expression_none": {
+      "role": "teacher",
+      "operation": "pick_expression",
+      "request": {},
+      "output": {
+        "record_ref": null,
+        "reason_md": "本次给出的已保存表达都已核查过，没有适合再核查的内容。"
       },
       "expected": {"outcome": "ok"}
     },

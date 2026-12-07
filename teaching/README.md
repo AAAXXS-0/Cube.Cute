@@ -30,18 +30,15 @@
 
 `/validate` 的 `kind` 为 `textbook_plan`、`resume_branch` 或 `role/operation`。
 
-### 需要设计确认的扩展
+### 与文档的对应
 
-`08-teaching-executor.md` 只列了 `generate`、`done`、`needs_source` 三个动作，并要求 `prepare_textbook` 返回 `section_inputs`、`append_analysis` 做归一化。这两处无法用三个动作表达，因此本实现补了两处扩展，请设计师确认：
-
-- 第四个动作 `continue`，用于交回分节输入和归一化后的分节产物。
-- `generate` 额外带 `next_step` 和 `next_input`，让后端不必硬编码教学步骤序列。
-
-另有三个操作在契约的「其他教学操作的最小返回」表里没有单独条目，按任务书和验收表实现，字段也请确认：`teacher/plan_intake`（编排前的目标确认）、`teacher/review_back`（强制回学建议）、`teacher/pick_expression`（主动挑选待核查内容）。
+`08-teaching-executor.md` 现在写明第四个动作 `continue`（`prepare_textbook` 回 `section_inputs`，`append_analysis` 回 `section_id + analysis_json + row`），并要求 `generate` 必带 `next_step` 和 `next_input`，后端不写教学内部的步骤序列。`01-contract.md` 补了 `teacher/plan_intake`、`teacher/review_back`、`teacher/pick_expression` 和 `teacher/exam_rules` 的最小返回与请求上下文。本实现与文档一致，没有待确认的扩展。
 
 ### mock 模式
 
 `serve --mock` 的 `/health` 报 `mock`。此时 `/steps` 对工作流的第一步直接回放 `examples.json` 的样例结果（`action: done`），请求与样例不匹配时返回 `MOCK_CASE_NOT_FOUND`，其余步骤仍走真实步骤函数。`/config` 和 `/validate` 在两种模式下相同。用途是让后端在没有模型时也能跑通任务、幂等和发布链路。
+
+mock 模式跳过 `continue` 和整条分节链路，后端在 mock 下测不到分节驱动、按节落盘和断点重试。`08-teaching-executor.md` 的验收第 2 条必须用 `declarations` 模式跑，mock 不能交差。
 
 ## 离线自测与实跑
 
@@ -87,6 +84,7 @@ python -B -m teaching.run validate <校验请求 JSON 或 ->
 ```powershell
 python -B -m unittest discover -s teaching/tests -v
 python -B -m teaching.run cases
+python -B -m teaching.run check-examples
 python -B -m teaching.run execute textbook-missing --mock
 python -B -m teaching.run execute resume-alt --mock
 ```
@@ -104,7 +102,9 @@ python -B -m teaching.run execute resume-alt --mock
 
 7 天路线和 3 天清单用例沿用任务书规则。清单的工作流 `result` 以 `{kind, items, note_md}` 交付，应用补自己的 `graph_id`。接入时由后端按共用契约核对这一映射。命令和测试读取本分支的[样例快照](examples.json)，短教材在 [fixtures](fixtures/network-mini-textbook.md)。
 
-`teaching/examples.json` 与 `docs` 分支的 `docs/development/examples.json` 保持同一份内容，测试在两处都在时比对。这一轮同步的内容：节点级 `knowledge_points`（带稳定 ID）、`shared_concept` 关系、`insufficient_basis` 反馈样例、记录响应的 `record_kind`、关联提示的 `hint_id/knowledge_point_id/source_refs`、`purpose: records` 上传与 `/nodes/:id/related` 样例、公开视频来源、`imported` 记录的 `node_id` 为空。
+`study_checklist` 由 `textbook_plan` 在 `intent=limited` 且 `days_available` 少于 7 天时产出，不经过 `teacher/limited`。`teacher/limited` 是从目标入口出发的限时规划，返回里程碑与候选。两者容易混，接入时按这一条区分。
+
+`teaching/examples.json` 与 `docs` 分支的 `docs/development/examples.json` 逐字节保持同一份内容，用 `python -m teaching.run check-examples` 比对，命令同时检查补充用例没有遮蔽共用样例。单元测试只读本仓文件。这一轮同步的内容：节点级 `knowledge_points`（带稳定 ID）、`shared_concept` 关系、`insufficient_basis` 反馈样例、记录响应的 `record_kind`、关联提示的 `hint_id/knowledge_point_id/source_refs`、`purpose: records` 上传与 `/nodes/:id/related` 样例、公开视频来源、`imported` 记录的 `node_id` 为空、`teacher_learning_state` 与 `teacher_hint_retraction` 两条工具用例。
 
 本地测试覆盖独立验题、修补后再验收、章节重试、来源版本、路线与活动结构、步骤协议和操作校验。模型传输测试用本机模拟模型接口，验证请求、故障及重试。T4 的教学提示词在 [teacher-keeper.md](prompts/teacher-keeper.md)。[补充用例](fixtures/teaching-cases.json) 包含 merge、关联复核、考中规则回应、勘误、作废、考后复盘、十二个工具的调用记录和 `operations` 下的操作输出样例，配合 `examples.json` 里的 `goal_flow`、`feedback_case`、`insufficient_basis_case`、`keeper_case`、`records_flow` 联调。
 
@@ -131,7 +131,7 @@ python -B -m teaching.run execute resume-alt --mock
 | 整理与合并 | `read_reference`、`list_relations`、`get_learning_state` |
 | 考中规则问答和后台验题 | 使用各自的任务快照，禁用全部教学检索工具 |
 
-`06-agent-tools.md` 的场景表没有给 keeper 列出 `read_reference`，但工具表写明「两者拿到引用后读该版原文」，而关联、重复误解和影响面都要引用读到的版本，因此这三个场景都开放了它。
+`06-agent-tools.md` 的场景表现在给 keeper 的关联、重复误解、跨分支冲突和影响面追溯都列了 `read_reference`，本实现的开放范围与之一致。
 
 以下命令输出模型配置和 A10 的本地复跑记录。
 
@@ -145,7 +145,7 @@ python -B -m teaching.run tool-replay teacher_during_exam
 
 `tool-replay` 读取 `examples.json` 的 `tool_cases` 与补充的无关关联样例，输出标为 `mock`。本地校验检查工具场景、版本及定位、候选归属和读取后可引用的范围。实际联调中还要根据原文检查推荐和关联是否有教学用途，并在应用中核对跨图权限、真实搜索与考中限制。
 
-`06-agent-tools.md` 把「四组工具各补至少一个用例」列为应用后端的交付。本分支在 [teaching-cases.json](fixtures/teaching-cases.json) 里补了学习状态、历次表达、关系与提示、焦点与待办和教材目录的调用记录，用于教学端自测；共享 `examples.json` 的 `tool_cases` 仍由后端按同一契约补齐。
+`06-agent-tools.md` 要求共用样例覆盖无命中、失效版本、跨图可见性、学习状态、提示撤回和考试限制六项，这六条现在都在 `examples.json` 的 `tool_cases` 里。本分支在 [teaching-cases.json](fixtures/teaching-cases.json) 里只补教学端自测用的无关关联、历次表达、待核查表达、焦点来路和教材目录调用记录，不再重复那六条。
 
 ## 后续恢复平台接入
 

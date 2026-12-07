@@ -1,0 +1,24 @@
+name: teaching
+
+on:
+  push:
+    branches: [teaching]
+  pull_request:
+    branches: [teaching]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check out the docs branch next to the code
+        run: git worktree add ../Cube.Cute-docs origin/main
+      - name: Unit tests
+        run: python -B -m unittest discover -s teaching/tests
+      - name: Shared examples match the docs branch
+        run: python -m teaching.run check-examples

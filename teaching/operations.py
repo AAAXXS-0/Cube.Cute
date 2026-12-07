@@ -72,7 +72,9 @@ def exam_rules_operation(request, output):
 
 def pick_expression_operation(request, output):
     output = object_at(output, "output")
-    ref_key(output.get("record_ref"), "output.record_ref")
+    picked = output.get("record_ref")
+    if picked not in (None, ""):
+        ref_key(picked, "output.record_ref")
     text_at(output.get("reason_md"), "output.reason_md")
 
 
