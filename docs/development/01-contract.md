@@ -141,7 +141,7 @@ Teacher 与 keeper 共用资料检索、原文读取、学习状态查询和关�
 | 操作 | 模型输出并由应用核对 |
 | --- | --- |
 | 普通问答与核查 | `reply_md, used_refs, feedback, evidence, suggestions`。可无核查或证据。反馈项给 `target_record_ref, category, severity, anchor_quote, hint_md, explanation_md?, refs`。证据只指真实表现和存在的目标。应用写入后，任务返回 `record_ref, used_refs, feedback_refs, evidence_ids, suggestion_ids`，相应列表可以为空。 |
-| 主动挑选待核查内容 | `record_ref, reason_md`。只从 `list_pending_expressions` 给出的已保存表达里挑，草稿不进入核查。应用核对 `record_ref` 属于本次给出的候选后，再按核查流程处理；挑不出合适内容时返回空 `record_ref` 并说明原因。 |
+| 主动挑选待核查内容 | `record_ref, reason_md`。`record_ref` 必填，且须是本次 `list_pending_expressions` 给出的候选；草稿和已核查版本都不在候选里。应用核对归属后按核查流程处理。没有已保存未核查的表达时应用不发起这个操作；模型挑不出合适内容时返回失败包并写清原因，应用按「本轮不核查」处理，不产生反馈。 |
 | 关联与回看 | `target_node_ref, knowledge_point_id?, relation_kind, reason_md, source_refs`。关系可用 `prerequisite/shared_concept/analogy/related`。应用补提示 ID 与状态。Teacher 复核按提示 ID 提出可选的 `correction_md`，应用校验当时的节点和出处。 |
 | 重复误解 | `concept_md, occurrences[]`。每条含 `record_ref, node_ref, feedback_ref?, category, severity, anchor_quote, resolved, corrected_by_ref?`。同一误解在不同时间、不同节点的证据链。是否影响当前教学由 teacher 判断，应用只保存证据链。 |
 | 跨分支冲突 | `concept_md, statements[]`。每条含 `record_ref, node_ref, branch_origin_ref?, excerpt_md, applicable_condition_md?`。指出两条说法冲突及各自适用条件，不替用户裁定哪条对。 |
