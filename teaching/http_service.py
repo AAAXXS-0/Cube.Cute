@@ -1,9 +1,13 @@
-"""Loopback transport for application workers that call the teaching package over HTTP."""
+"""Loopback transport for the application executor: declarations, pure steps and result checks."""
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .local_runner import LOCAL_WORKFLOW_VERSION
-from .workflow import array_at, dump, error_issue, load_object, object_at
+from .protocol import TEACHING_VERSION, protocol_step, protocol_validate
+from .teaching_tools import teaching_config
+from .workflow import dump, error_issue, load_object, require, text_at
+
+
+PATHS = ("/config", "/steps", "/validate")
 
 
 def error_body(code, message, **details):
@@ -15,8 +19,22 @@ def contract_failure(error):
     return error_body(issue["code"], issue["message"], path=issue["path"])
 
 
-def create_server(host, port, execute, *, mode):
-    info = {"mode": mode, "workflow_version": LOCAL_WORKFLOW_VERSION}
+def config_data(body, config):
+    """The system prompt and the tool declarations for one teaching task."""
+    role = text_at(body.get("role"), "role")
+    operation = text_at(body.get("operation"), "operation")
+    return config(role, operation)
+
+
+def validate_data(body, validate):
+    kind = text_at(body.get("kind"), "kind")
+    return validate(kind, body.get("request"), body.get("output"))
+
+
+def create_server(host, port, *, mode, steps=protocol_step, config=teaching_config, validate=protocol_validate):
+    """Serve /health, /config, /steps and /validate on the loopback interface."""
+    require(mode in ("mock", "declarations"), "INVALID_MODE", "mode", "mode 须为 mock 或 declarations。")
+    info = {"mode": mode, "teaching_version": TEACHING_VERSION}
 
     class Handler(BaseHTTPRequestHandler):
         def send_json(self, status, value):
@@ -37,7 +55,7 @@ def create_server(host, port, execute, *, mode):
                 self.not_found()
 
         def do_POST(self):
-            if self.path not in ("/workflows", "/workflows/events"):
+            if self.path not in PATHS:
                 self.not_found()
                 return
             try:
@@ -49,43 +67,16 @@ def create_server(host, port, execute, *, mode):
                 self.send_json(400, error_body("INVALID_JSON", "请求体需要 JSON 对象。"))
                 return
 
-            if self.path == "/workflows/events":
-                try:
-                    request = object_at(body.get("request"), "request")
-                    saved = array_at(body.get("section_analyses", []), "section_analyses")
-                except ValueError as exc:
-                    self.send_json(422, contract_failure(exc))
-                    return
-                self.send_events(request, saved)
-                return
-
             try:
-                result = execute(body)
+                if self.path == "/config":
+                    data = config_data(body, config)
+                elif self.path == "/steps":
+                    data = steps(body)
+                else:
+                    data = validate_data(body, validate)
             except ValueError as exc:
                 self.send_json(422, contract_failure(exc))
                 return
-            self.send_json(200, result)
-
-        def send_events(self, request, saved):
-            def emit(event, data):
-                self.wfile.write((dump({"event": event, "data": data}) + "\n").encode("utf-8"))
-                self.wfile.flush()
-
-            try:
-                self.send_response(200)
-                self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
-                self.send_header("Connection", "close")
-                self.end_headers()
-                emit("started", info)
-                try:
-                    result = execute(request, analysis_json=dump(saved),
-                                     on_section=lambda row: emit("section", row),
-                                     on_model_call=lambda call: emit("model_call", call))
-                except ValueError as exc:
-                    emit("error", contract_failure(exc)["error"])
-                else:
-                    emit("result", result)
-            except (BrokenPipeError, ConnectionResetError):
-                return
+            self.send_json(200, {"data": data})
 
     return ThreadingHTTPServer((host, port), Handler)

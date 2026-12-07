@@ -4,7 +4,7 @@
 
 ## 范围与文档
 
-- 教学实现只按 `Cube.Cute-docs/docs/development/` 下的文档开发：00-start、01-contract、04-teaching、05-acceptance、06-agent-tools、07-progress、08-teaching-service-integration。其他角色和其他项目的开发文档不属于本工作区，不据其改动实现。
+- 教学实现只按 `Cube.Cute-docs/docs/development/` 下的文档开发：00-start、01-contract、04-teaching、05-acceptance、06-agent-tools、07-progress、08-teaching-executor。其他角色和其他项目的开发文档不属于本工作区，不据其改动实现。
 - 改动只落在 `Cube.Cute/` 内。教学包代码在 `teaching/`，联调样例在 `teaching/examples.json` 与 `teaching/fixtures/`。
 - 需要改文档时先说明，由负责人决定是否在 `docs` 分支更新。
 
@@ -18,4 +18,4 @@
 
 - 截止时间以负责人给出的为准，优先保证自用版可交付流程跑通。
 - 每项实现提交时给出可复跑的输入、观察到的结果和仍待打通的接口。
-- AgentArts 平台审核通过前，教学步骤由本仓库的应用服务执行（`teaching.run execute` 与 `teaching.run serve`），平台接入暂缓。
+- AgentArts 平台审核通过前，教学端只提供声明、步骤函数和校验（`teaching.run serve`），模型与工具调用由应用后端执行；`teaching.run execute` 仅用于离线自测，平台接入暂缓。

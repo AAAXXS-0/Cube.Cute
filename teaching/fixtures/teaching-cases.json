@@ -2,6 +2,7 @@
   "source_bindings": {
     "goal_candidates": "examples.json#goal_flow",
     "expression_check_and_evidence": "examples.json#feedback_case",
+    "insufficient_basis": "examples.json#insufficient_basis_case",
     "keeper_relation": "examples.json#keeper_case",
     "add_textbook_and_reuse": "examples.json#goal_flow.add_textbook"
   },
@@ -15,6 +16,7 @@
           "args": {"query": "缓存 TTL 到期", "scope": "learner_history", "limit": 3},
           "response": {"data": {"matches": [{
             "ref": {"kind": "record", "id": "rec_library_labels", "revision": 1},
+            "record_kind": "note",
             "title": "图书馆整理活动", "excerpt_md": "TTL 是这次给童话类书签使用的标签。"
           }]}}
         },
@@ -23,11 +25,182 @@
           "args": {"ref": {"kind": "record", "id": "rec_library_labels", "revision": 1}},
           "response": {"data": {
             "ref": {"kind": "record", "id": "rec_library_labels", "revision": 1},
+            "record_kind": "note",
             "title": "图书馆整理活动", "body_md": "TTL 是这次给童话类书签使用的标签，方便按阅读活动整理书签。"
           }}
         }
       ],
       "expected": {"suggestion_count": 0, "reason_md": "旧材料与缓存问题仅有词面重合。"}
+    },
+    "teacher_learning_state": {
+      "role": "teacher",
+      "operation": "check",
+      "calls": [
+        {
+          "tool": "get_learning_state",
+          "args": {"node_ref": {"kind": "node", "id": "node_b", "revision": 1}},
+          "response": {"data": {
+            "completion": false,
+            "evidence": [{
+              "objective_id": "obj_ttl_sources", "independence": "with_hint",
+              "demonstrated": "按提示算出到期时刻",
+              "record_ref": {"kind": "record", "id": "rec_ttl_expression", "revision": 2},
+              "assessment_md": "按提示修订后能算出到期时刻，尚无独立表现。"
+            }],
+            "difficulties": [{
+              "feedback_ref": {"kind": "record", "id": "rec_ttl_expression", "revision": 1},
+              "target_record_ref": {"kind": "record", "id": "rec_ttl_expression", "revision": 1},
+              "category": "error", "severity": "high",
+              "anchor_quote": "TTL 从权威数据更新的时刻开始算",
+              "hint_md": "用课文例子中解析器取得旧记录的时刻画起点。",
+              "resolved": true
+            }],
+            "prerequisites": [{
+              "node_ref": {"kind": "node", "id": "node_a", "revision": 1}, "completed": true,
+              "used_by_objective_id": "obj_ttl_sources",
+              "reason_md": "解释旧答案来源需要区分权威数据与递归解析器缓存。"
+            }]
+          }}
+        }
+      ],
+      "expected": {"independent_evidence": false}
+    },
+    "keeper_learner_statements": {
+      "role": "keeper",
+      "operation": "find_recurring_misconception",
+      "calls": [
+        {
+          "tool": "search_learner_statements",
+          "args": {"query": "TTL 起点 权威数据更新", "scope": "learner_history", "include_feedback": true, "limit": 5},
+          "response": {"data": {"matches": [
+            {
+              "record_ref": {"kind": "record", "id": "rec_ttl_expression", "revision": 1},
+              "record_kind": "explanation",
+              "node_ref": {"kind": "node", "id": "node_b", "revision": 1},
+              "excerpt_md": "TTL 从权威数据更新的时刻开始算。",
+              "feedback": {
+                "ref": {"kind": "record", "id": "rec_ttl_expression", "revision": 1},
+                "category": "error", "severity": "high",
+                "anchor_quote": "TTL 从权威数据更新的时刻开始算",
+                "hint_md": "用课文例子中解析器取得旧记录的时刻画起点。",
+                "resolved": false
+              }
+            },
+            {
+              "record_ref": {"kind": "record", "id": "rec_ttl_independent", "revision": 1},
+              "record_kind": "exercise",
+              "node_ref": {"kind": "node", "id": "node_b", "revision": 1},
+              "branch_origin_ref": {"kind": "node", "id": "node_a", "revision": 1},
+              "excerpt_md": "12:01:30 才到期。",
+              "corrected_by_ref": {"kind": "record", "id": "rec_ttl_expression", "revision": 2}
+            }
+          ]}}
+        },
+        {
+          "tool": "list_relations",
+          "args": {"node_ref": {"kind": "node", "id": "node_b", "revision": 1}, "scope": "learner"},
+          "response": {"data": {
+            "edges": [{"kind": "prerequisite", "from": "node_a", "to": "node_b",
+                       "reason_md": "解释旧答案来源需要区分权威数据与递归解析器缓存。"}],
+            "relations": [{
+              "relation_kind": "analogy",
+              "target_node_ref": {"kind": "node", "id": "node_interval", "revision": 1},
+              "knowledge_point_id": "kp_ttl_expiry",
+              "reason_md": "可以把缓存有效期画成一段半开区间。",
+              "source_refs": [{"kind": "record", "id": "rec_interval_note", "revision": 1}],
+              "status": "suggested"
+            }]
+          }}
+        }
+      ],
+      "expected": {"occurrences": 2}
+    },
+    "teacher_hint_retraction": {
+      "role": "teacher",
+      "operation": "review_related",
+      "calls": [
+        {
+          "tool": "list_related_hints",
+          "args": {"node_ref": {"kind": "node", "id": "node_b", "revision": 1}, "status": "suggested"},
+          "response": {"data": {"hints": [{
+            "hint_id": "suggestion_wrong_interval", "relation_kind": "prerequisite",
+            "target_node_ref": {"kind": "node", "id": "node_interval", "revision": 1},
+            "knowledge_point_id": "kp_ttl_expiry",
+            "reason_md": "学习 TTL 必须先完成区间表示。",
+            "source_refs": [{"kind": "record", "id": "rec_interval_note", "revision": 1}],
+            "focus_revision_at_creation": 3, "status": "suggested"
+          }]}}
+        },
+        {
+          "tool": "read_hint",
+          "args": {"hint_id": "suggestion_wrong_interval"},
+          "response": {"data": {
+            "hint_id": "suggestion_wrong_interval", "relation_kind": "prerequisite",
+            "reason_md": "学习 TTL 必须先完成区间表示。",
+            "source_refs": [{"kind": "record", "id": "rec_interval_note", "revision": 1}],
+            "focus_at_creation": {"graph_id": "g_network", "node_id": "node_b", "revision": 3},
+            "task_snapshot": {"objective_id": "obj_ttl_sources"},
+            "created_at": "2026-11-22T02:00:00Z"
+          }}
+        }
+      ],
+      "expected": {"decision": "retract"}
+    },
+    "teacher_pending_expressions": {
+      "role": "teacher",
+      "operation": "pick_expression",
+      "calls": [
+        {
+          "tool": "list_pending_expressions",
+          "args": {"limit": 3},
+          "response": {"data": {"expressions": [{
+            "record_ref": {"kind": "record", "id": "rec_ttl_expression", "revision": 2},
+            "record_kind": "explanation",
+            "excerpt_md": "TTL 从解析器取得旧记录的时刻算。",
+            "saved_at": "2026-11-22T02:01:00Z", "feedback_count": 1
+          }]}}
+        }
+      ],
+      "expected": {"picked": "rec_ttl_expression"}
+    },
+    "teacher_focus_origin": {
+      "role": "teacher",
+      "operation": "ask",
+      "calls": [
+        {
+          "tool": "get_focus_origin",
+          "args": {},
+          "response": {"data": {
+            "focus": {"graph_id": "g_network", "node_id": "node_a", "revision": 3},
+            "origin": {
+              "node_ref": {"kind": "node", "id": "node_a", "revision": 1},
+              "question_md": "权威地址已更新，为什么同一个递归解析器还可能回旧地址？",
+              "checkpoint": {"section_id": "example_update"},
+              "reason_md": "用户想对照 B 的 TTL 例子。",
+              "created_at": "2026-11-22T02:00:00Z"
+            },
+            "graph_goal": "根据一份网页访问日志，说明域名查询和 HTTP 请求分别在做什么。",
+            "node_objectives": [{"id": "obj_roles", "text": "能用一条地址查询说明递归解析器与权威服务器各自提供什么。"}]
+          }}
+        }
+      ],
+      "expected": {"origin_node": "node_a"}
+    },
+    "teacher_source_structure": {
+      "role": "teacher",
+      "operation": "textbook_supplement",
+      "calls": [
+        {
+          "tool": "list_source_structure",
+          "args": {"source_ref": {"kind": "source", "id": "src_mini_book", "revision": 1}, "depth": 2},
+          "response": {"data": {"sections": [
+            {"title": "DNS 查询和记录", "locator": {"section": "DNS 查询和记录"}, "child_count": 0},
+            {"title": "缓存与 TTL", "locator": {"section": "缓存与 TTL"}},
+            {"title": "HTTP 请求与响应", "locator": {"section": "HTTP 请求与响应"}}
+          ]}}
+        }
+      ],
+      "expected": {"sections": 3}
     }
   },
   "merge": {
@@ -42,15 +215,17 @@
       "used_refs": [{"kind": "record", "id": "rec_goal_dns", "revision": 1}, {"kind": "record", "id": "rec_goal_ttl", "revision": 1}]
     }
   },
-  "keeper_recheck": {
+  "teacher_recheck": {
     "input": {
-      "suggestion_id": "suggestion_wrong_interval",
+      "hint_id": "suggestion_wrong_interval",
       "reason_md": "学习 TTL 必须先完成区间表示。",
       "opened": true,
       "context": "当前学习者已经能根据取得时间和 TTL 判断缓存何时到期。半开区间是这道题的可选画法。"
     },
     "expected": {
-      "suggestion_id": "suggestion_wrong_interval",
+      "hint_id": "suggestion_wrong_interval",
+      "decision": "retract",
+      "reason_md": "半开区间只是画时间线时可用的类比，本例可直接按取得时刻和 TTL 计算。",
       "correction_md": "半开区间只是画时间线时可用的类比。本例可直接按取得时刻和 TTL 计算。"
     }
   },
@@ -96,6 +271,301 @@
       "used_refs": [{"kind": "exam_item", "id": "item_dns_ttl", "revision": 1}],
       "followup_practice": {"prompt_md": "另一次查询发生在原记录到期后，重新查询成功。请说出是谁给出新地址，以及哪条条件改变了答案。"},
       "evidence": []
+    }
+  },
+  "operations": {
+    "check_insufficient_basis": {
+      "role": "teacher",
+      "operation": "check",
+      "request": {"allowed_refs": [{"kind": "source", "id": "src_mini_book", "revision": 1, "locator": {"section": "缓存与 TTL"}}]},
+      "output": {
+        "reply_md": "这句话还缺一个条件，先确认你指的是哪一次查询。",
+        "used_refs": [{"kind": "source", "id": "src_mini_book", "revision": 1, "locator": {"section": "缓存与 TTL"}}],
+        "feedback": [{
+          "target_record_ref": {"kind": "record", "id": "rec_ttl_ambiguous", "revision": 1},
+          "category": "insufficient_basis", "severity": "low",
+          "anchor_quote": "缓存到期之后，解析器就一定拿到新地址",
+          "hint_md": "这句话没有给出查询时刻，也没有说明解析器是否重新查询，无法判断它在哪种情况下成立。",
+          "refs": [{"kind": "source", "id": "src_mini_book", "revision": 1, "locator": {"section": "缓存与 TTL"}}]
+        }],
+        "evidence": [],
+        "suggestions": []
+      },
+      "expected": {"outcome": "ok"}
+    },
+    "check_cites_unregistered_version": {
+      "role": "teacher",
+      "operation": "check",
+      "request": {"allowed_refs": [{"kind": "source", "id": "src_mini_book", "revision": 1, "locator": {"section": "缓存与 TTL"}}]},
+      "output": {
+        "reply_md": "先看解析器取得旧记录的时刻。",
+        "used_refs": [{"kind": "source", "id": "src_mini_book", "revision": 2, "locator": {"section": "缓存与 TTL"}}],
+        "feedback": [],
+        "evidence": [],
+        "suggestions": []
+      },
+      "expected": {"outcome": "failed", "code": "REF_OUTSIDE_SNAPSHOT"}
+    },
+    "pick_expression": {
+      "role": "teacher",
+      "operation": "pick_expression",
+      "request": {},
+      "output": {
+        "record_ref": {"kind": "record", "id": "rec_ttl_expression", "revision": 2},
+        "reason_md": "这段表达刚保存，覆盖了本节点目标里最关键的条件判断。"
+      },
+      "expected": {"outcome": "ok"}
+    },
+    "review_related_retract": {
+      "role": "teacher",
+      "operation": "review_related",
+      "request": {"allowed_refs": [{"kind": "record", "id": "rec_interval_note", "revision": 1}]},
+      "output": {
+        "hint_id": "suggestion_wrong_interval",
+        "decision": "retract",
+        "reason_md": "半开区间只是画时间线时可用的类比，不是理解 TTL 的必要前置。",
+        "correction_md": "本例可直接按取得时刻和 TTL 计算。",
+        "source_refs": [{"kind": "record", "id": "rec_interval_note", "revision": 1}]
+      },
+      "expected": {"outcome": "ok"}
+    },
+    "review_back": {
+      "role": "teacher",
+      "operation": "review_back",
+      "request": {"allowed_refs": [
+        {"kind": "record", "id": "rec_ttl_expression", "revision": 1},
+        {"kind": "record", "id": "rec_ttl_independent", "revision": 1}
+      ]},
+      "output": {
+        "prerequisite_node_ref": {"kind": "node", "id": "node_a", "revision": 1},
+        "evidence_record_refs": [
+          {"kind": "record", "id": "rec_ttl_expression", "revision": 1},
+          {"kind": "record", "id": "rec_ttl_independent", "revision": 1}
+        ],
+        "reason_md": "两次记录都把答案来源归到权威数据更新，没有区分递归解析器的缓存。"
+      },
+      "expected": {"outcome": "ok"}
+    },
+    "review_back_needs_two_records": {
+      "role": "teacher",
+      "operation": "review_back",
+      "request": {"allowed_refs": [{"kind": "record", "id": "rec_ttl_expression", "revision": 1}]},
+      "output": {
+        "prerequisite_node_ref": {"kind": "node", "id": "node_a", "revision": 1},
+        "evidence_record_refs": [{"kind": "record", "id": "rec_ttl_expression", "revision": 1}],
+        "reason_md": "只有一次记录显示同类卡点。"
+      },
+      "expected": {"outcome": "failed", "code": "INSUFFICIENT_REVIEW_EVIDENCE"}
+    },
+    "plan_intake": {
+      "role": "teacher",
+      "operation": "plan_intake",
+      "request": {},
+      "output": {
+        "questions": [
+          {"id": "q_goal", "question_md": "这次编排想达到什么可观察的结果？", "reason_md": "目标决定节点怎么组织。"},
+          {"id": "q_deadline", "question_md": "有没有考试截止日或固定授课周次？", "reason_md": "有时间要求时另排限时路线。"}
+        ],
+        "options": [
+          {"id": "opt_exam", "title_md": "为考试或任务准备", "reason_md": "你提到两周后有检查。",
+           "focus_md": "优先练考核范围内的题型和易错条件。", "defer_md": "暂缓范围外的扩展阅读。"},
+          {"id": "opt_pace", "title_md": "按自己的节奏系统学", "reason_md": "没有固定截止时更容易坚持。",
+           "focus_md": "按全书顺序建立完整理解。", "defer_md": "暂缓限时冲刺。"}
+        ],
+        "summary_md": "目前确认要覆盖 DNS 查询和缓存到期，还没有确认考核范围。"
+      },
+      "expected": {"outcome": "ok"}
+    },
+    "goal_candidates": {
+      "role": "teacher",
+      "operation": "goal",
+      "request": {"allowed_refs": [{"kind": "source", "id": "src_rfc1035", "revision": 1, "locator": {"section": "§3.2.1 Format"}}]},
+      "output": {
+        "milestone": {"outcome": "给定一条访问记录，能算出示例缓存的到期时刻。", "evidence_refs": []},
+        "candidates": [{
+          "preparation": {
+            "title": "计算缓存的到期时刻",
+            "objectives": [{"id": "obj_ttl_time", "text": "能根据取得时间和 TTL 算出示例缓存的到期时刻。"}],
+            "knowledge_points": [{
+              "id": "kp_ttl_unit", "title": "TTL 的单位为秒。",
+              "source_refs": [{"kind": "source", "id": "src_rfc1035", "revision": 1, "locator": {"section": "§3.2.1 Format"}}]
+            }],
+            "reading": {
+              "intro_md": "把 TTL 放到简单时间线。",
+              "steps": ["读 TTL 字段说明，把取得时刻加上持续秒数。"],
+              "source_refs": [{"kind": "source", "id": "src_rfc1035", "revision": 1, "locator": {"section": "§3.2.1 Format"}}]
+            },
+            "activities": [{
+              "id": "act_ttl_time", "kind": "checkpoint", "objective_ids": ["obj_ttl_time"],
+              "prompt_md": "取得时刻为 10:00:00，TTL 120 秒，什么时候到期？",
+              "source_refs": [{"kind": "source", "id": "src_rfc1035", "revision": 1, "locator": {"section": "§3.2.1 Format"}}]
+            }]
+          },
+          "reason_md": "先读懂一条记录的时间范围，再解释回答来源。",
+          "source_refs": [{"kind": "source", "id": "src_rfc1035", "revision": 1, "locator": {"section": "§3.2.1 Format"}}],
+          "recommended": true
+        }],
+        "source_catalog": [{
+          "title": "RFC 1035 — Domain Names: Implementation and Specification",
+          "url": "https://www.rfc-editor.org/rfc/rfc1035.html", "accessed_at": "2026-11-22T02:00:00Z"
+        }]
+      },
+      "expected": {"outcome": "ok"}
+    },
+    "find_recurring_misconception": {
+      "role": "keeper",
+      "operation": "find_recurring_misconception",
+      "request": {"allowed_refs": [
+        {"kind": "record", "id": "rec_ttl_expression", "revision": 1},
+        {"kind": "record", "id": "rec_ttl_expression", "revision": 2},
+        {"kind": "record", "id": "rec_ttl_independent", "revision": 1}
+      ]},
+      "output": {
+        "concept_md": "把 TTL 的起点当成权威数据更新的时刻。",
+        "occurrences": [
+          {
+            "record_ref": {"kind": "record", "id": "rec_ttl_expression", "revision": 1},
+            "node_ref": {"kind": "node", "id": "node_b", "revision": 1},
+            "feedback_ref": {"kind": "record", "id": "rec_ttl_expression", "revision": 1},
+            "category": "error", "severity": "high",
+            "anchor_quote": "TTL 从权威数据更新的时刻开始算",
+            "resolved": false
+          },
+          {
+            "record_ref": {"kind": "record", "id": "rec_ttl_independent", "revision": 1},
+            "node_ref": {"kind": "node", "id": "node_b", "revision": 1},
+            "category": "error", "severity": "medium",
+            "anchor_quote": "12:01:30 才到期",
+            "resolved": true,
+            "corrected_by_ref": {"kind": "record", "id": "rec_ttl_expression", "revision": 2}
+          }
+        ]
+      },
+      "expected": {"outcome": "ok"}
+    },
+    "find_conflict": {
+      "role": "keeper",
+      "operation": "find_conflict",
+      "request": {"allowed_refs": [
+        {"kind": "record", "id": "rec_s_note", "revision": 1},
+        {"kind": "record", "id": "rec_s_alt", "revision": 1}
+      ]},
+      "output": {
+        "concept_md": "权威数据更新后，解析器还能不能用旧缓存作答。",
+        "statements": [
+          {
+            "record_ref": {"kind": "record", "id": "rec_s_note", "revision": 1},
+            "node_ref": {"kind": "node", "id": "node_s", "revision": 1},
+            "branch_origin_ref": {"kind": "node", "id": "node_a", "revision": 1},
+            "excerpt_md": "10:01:00 的查询到达时，缓存里的旧记录还有效。",
+            "applicable_condition_md": "查询发生在原记录到期之前。"
+          },
+          {
+            "record_ref": {"kind": "record", "id": "rec_s_alt", "revision": 1},
+            "node_ref": {"kind": "node", "id": "node_s", "revision": 1},
+            "excerpt_md": "这次查询发生在 10:03:00，原记录已于 10:02:00 到期。",
+            "applicable_condition_md": "查询发生在原记录到期之后。"
+          }
+        ]
+      },
+      "expected": {"outcome": "ok"}
+    },
+    "find_conflict_needs_two_statements": {
+      "role": "keeper",
+      "operation": "find_conflict",
+      "request": {"allowed_refs": [{"kind": "record", "id": "rec_s_note", "revision": 1}]},
+      "output": {
+        "concept_md": "权威数据更新后，解析器还能不能用旧缓存作答。",
+        "statements": [{
+          "record_ref": {"kind": "record", "id": "rec_s_note", "revision": 1},
+          "node_ref": {"kind": "node", "id": "node_s", "revision": 1},
+          "excerpt_md": "10:01:00 的查询到达时，缓存里的旧记录还有效。"
+        }]
+      },
+      "expected": {"outcome": "failed", "code": "INCOMPLETE_CONFLICT"}
+    },
+    "trace_impact": {
+      "role": "keeper",
+      "operation": "trace_impact",
+      "request": {"allowed_refs": [
+        {"kind": "record", "id": "rec_ttl_expression", "revision": 1},
+        {"kind": "record", "id": "rec_goal_ttl", "revision": 1}
+      ]},
+      "output": {
+        "misconception_ref": {"kind": "record", "id": "rec_ttl_expression", "revision": 1},
+        "affected": [{
+          "node_ref": {"kind": "node", "id": "node_goal_ttl", "revision": 1},
+          "knowledge_point_id": "kp_ttl_unit",
+          "relation_kind": "shared_concept",
+          "reason_md": "这条旧节点也按取得时刻计算到期，起点理解错了会影响它的练习。",
+          "record_refs": [{"kind": "record", "id": "rec_goal_ttl", "revision": 1}]
+        }]
+      },
+      "expected": {"outcome": "ok"}
+    },
+    "normalize_records": {
+      "role": "keeper",
+      "operation": "normalize_records",
+      "request": {
+        "allowed_refs": [
+          {"kind": "source", "id": "src_notes_pdf", "revision": 1, "locator": {"page": 3}},
+          {"kind": "source", "id": "src_notes_docx", "revision": 1, "locator": {"section": "缓存与 TTL"}},
+          {"kind": "record", "id": "rec_goal_ttl", "revision": 1}
+        ],
+        "existing_knowledge_points": [{"id": "kp_ttl_unit", "title": "TTL 的单位为秒。"}]
+      },
+      "output": {
+        "records": [{
+          "title": "缓存到期时刻的两种写法",
+          "kind": "imported",
+          "body_md": "## 到期时刻\n\n到期时刻等于取得时刻加上当时的 [[TTL 的单位为秒。|TTL]]。\n\n> [!warning] 存疑：原 PDF 第 3 页表格",
+          "source_refs": [
+            {"kind": "source", "id": "src_notes_pdf", "revision": 1, "locator": {"page": 3}},
+            {"kind": "source", "id": "src_notes_docx", "revision": 1, "locator": {"section": "缓存与 TTL"}}
+          ],
+          "knowledge_point_ids": ["kp_ttl_expiry_notes"],
+          "merge_with_ref": {"kind": "record", "id": "rec_goal_ttl", "revision": 1}
+        }],
+        "knowledge_points": [
+          {
+            "id": "kp_ttl_expiry_notes", "title": "按取得时刻计算到期。",
+            "source_refs": [{"kind": "source", "id": "src_notes_pdf", "revision": 1, "locator": {"page": 3}}]
+          },
+          {
+            "id": "kp_ttl_unit_dup", "title": "TTL 以秒为单位。",
+            "duplicate_of_id": "kp_ttl_unit",
+            "source_refs": [{"kind": "source", "id": "src_notes_docx", "revision": 1, "locator": {"section": "缓存与 TTL"}}]
+          }
+        ],
+        "relations": [{
+          "relation_kind": "prerequisite", "from": "kp_ttl_unit", "to": "kp_ttl_expiry_notes",
+          "reason_md": "先知道 TTL 的单位，才能按秒计算到期时刻。",
+          "source_refs": [{"kind": "source", "id": "src_notes_pdf", "revision": 1, "locator": {"page": 3}}]
+        }],
+        "issues": [{
+          "code": "UNREADABLE_CONTENT", "severity": "note",
+          "message": "原 PDF 第 3 页的表格抽取失真，请核对原件。"
+        }]
+      },
+      "expected": {"outcome": "ok"}
+    },
+    "normalize_records_needs_source": {
+      "role": "keeper",
+      "operation": "normalize_records",
+      "request": {
+        "allowed_refs": [{"kind": "source", "id": "src_notes_pdf", "revision": 1, "locator": {"page": 3}}],
+        "existing_knowledge_points": []
+      },
+      "output": {
+        "records": [],
+        "knowledge_points": [],
+        "relations": [],
+        "issues": [{
+          "code": "MISSING_SOURCE", "severity": "blocking",
+          "message": "第 4 页的公式无法识读，缺少可核对的原文，请补清晰版本。"
+        }]
+      },
+      "expected": {"outcome": "needs_source"}
     }
   }
 }

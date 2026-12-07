@@ -2,7 +2,7 @@ from copy import deepcopy
 import unittest
 
 from teaching.run import cases, tool_cases, tool_replay, validate_response
-from teaching.teaching_tools import check_citations, teaching_config, tool_evidence
+from teaching.teaching_tools import TOOLS, check_citations, teaching_config, tool_evidence
 from teaching.workflow import error_issue
 
 
@@ -21,22 +21,52 @@ class TeachingTools(unittest.TestCase):
         self.assertEqual(error_issue(raised.exception)["code"], code)
 
     def test_provider_schemas_and_scope(self):
-        private = teaching_config("teacher", "ask")["tools"]
-        self.assertEqual([tool["name"] for tool in private], ["search_study_records", "read_reference"])
-        self.assertEqual(teaching_config("keeper", "find_related")["tools"], private)
-        self.assertEqual(teaching_config("teacher", "review_related")["tools"], private)
-        self.assertEqual(teaching_config("teacher", "exam_review")["tools"], private)
-        search = private[0]["parameters"]
+        self.assertEqual(len(TOOLS), 12)
+        ask = [tool["name"] for tool in teaching_config("teacher", "ask")["tools"]]
+        self.assertEqual(ask, ["search_study_records", "read_reference", "get_learning_state",
+                               "search_learner_statements", "list_relations", "get_focus_origin",
+                               "search_public_sources"])
+        self.assertEqual(teaching_config("teacher", "suggest_next")["tools"], teaching_config("teacher", "ask")["tools"])
+        check = [tool["name"] for tool in teaching_config("teacher", "check")["tools"]]
+        self.assertEqual(check, ["read_reference", "get_learning_state", "search_learner_statements"])
+        self.assertEqual([tool["name"] for tool in teaching_config("teacher", "pick_expression")["tools"]],
+                         ["list_pending_expressions"])
+        self.assertEqual([tool["name"] for tool in teaching_config("teacher", "review_related")["tools"]],
+                         ["list_related_hints", "read_hint"])
+        keeper = [tool["name"] for tool in teaching_config("keeper", "find_related")["tools"]]
+        self.assertEqual(keeper, ["search_study_records", "read_reference", "search_learner_statements",
+                                  "list_relations", "get_learning_state"])
+        for operation in ("find_recurring_misconception", "find_conflict", "trace_impact"):
+            self.assertEqual([tool["name"] for tool in teaching_config("keeper", operation)["tools"]],
+                             ["search_learner_statements", "list_relations", "read_reference"])
+        self.assertEqual([tool["name"] for tool in teaching_config("keeper", "normalize_records")["tools"]],
+                         ["read_reference", "list_relations"])
+        self.assertEqual([tool["name"] for tool in teaching_config("teacher", "exam_review")["tools"]],
+                         ["read_reference", "get_learning_state", "search_learner_statements", "list_relations"])
+        textbook = [tool["name"] for tool in teaching_config("teacher", "textbook_draft")["tools"]]
+        self.assertEqual(textbook, ["search_study_records", "read_reference", "list_source_structure",
+                                    "search_public_sources", "read_public_source"])
+        self.assertEqual([tool["name"] for tool in teaching_config("teacher", "textbook_section")["tools"]], textbook)
+        search = teaching_config("teacher", "ask")["tools"][0]["parameters"]
         self.assertEqual(search["required"], ["query"])
         self.assertFalse(search["additionalProperties"])
-        self.assertEqual(search["properties"]["scope"]["default"], "focus_graph")
-        self.assertEqual(search["properties"]["scope"]["enum"], ["focus_node", "focus_graph", "learner_history"])
+        self.assertEqual(search["properties"]["scope"]["default"], "focus_node")
+        self.assertEqual(search["properties"]["scope"]["enum"],
+                         ["focus_node", "focus_related", "focus_graph", "learner_history"])
         self.assertEqual(search["properties"]["limit"], {"type": "integer", "minimum": 1, "maximum": 10, "default": 5})
         public = teaching_config("teacher", "goal")["tools"]
-        self.assertEqual([tool["name"] for tool in public], ["search_public_sources", "read_public_source"])
+        self.assertEqual([tool["name"] for tool in public],
+                         ["search_public_sources", "read_public_source", "list_source_structure"])
         self.assertEqual(public[1]["parameters"]["required"], ["candidate_id"])
         self.assertEqual(teaching_config("teacher", "limited")["tools"], public)
         self.assertEqual(teaching_config("teacher", "textbook_supplement")["tools"], public)
+        self.assertEqual(teaching_config("teacher", "exam_rules")["tools"], [])
+        self.assertEqual(teaching_config("teacher", "exam_check")["tools"], [])
+
+    def test_unknown_operation_is_a_contract_error(self):
+        with self.assertRaises(ValueError) as raised:
+            teaching_config("teacher", "unknown_operation")
+        self.assertEqual(error_issue(raised.exception)["code"], "UNKNOWN_OPERATION")
 
     def test_a10_cases_replay(self):
         for name in self.cases:
@@ -67,7 +97,7 @@ class TeachingTools(unittest.TestCase):
     def test_study_search_matches_need_read_or_snapshot_before_citation(self):
         name = "keeper_cross_graph"
         case = self.cases[name]
-        ref = case["expected"]["source_ref"]
+        ref = case["expected"]["source_refs"][0]
         search_only = self.evidence_for(name, case["calls"][:1])
         self.assert_issue("REF_OUTSIDE_SNAPSHOT", check_citations, [ref], search_only)
         check_citations([ref], self.evidence_for(name, case["calls"][:1], supplied_refs=[ref]))

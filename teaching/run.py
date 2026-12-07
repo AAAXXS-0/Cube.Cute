@@ -1,4 +1,4 @@
-"""Run teaching tasks locally, serve application workers, or call an AgentArts deployment."""
+"""Serve the teaching declarations and steps, run offline self-tests, or call an AgentArts deployment."""
 
 import argparse
 from copy import deepcopy
@@ -8,10 +8,11 @@ import sys
 from time import perf_counter
 
 from .http_service import create_server
-from .local_runner import LOCAL_WORKFLOW_VERSION, execute_workflow
+from .local_runner import execute_workflow
 from .model_client import ChatModel
 from .platform_adapter import decode_result, invoke, make_body
 from .platform_adapter import read_sse as read_sse
+from .protocol import TEACHING_VERSION, protocol_step, protocol_validate
 from .teaching_tools import check_citations, teaching_config, tool_evidence, tool_names
 from .workflow import dump, load_object, request_input, require, response, validate_response
 
@@ -163,6 +164,27 @@ def mock_workflow(request, available):
     }])
 
 
+def mock_steps(available):
+    """Replay the shared fixtures so the application can exercise its executor without a model."""
+    def steps(body):
+        payload = body.get("payload_json")
+        if body.get("step") in ("prepare_textbook", "prepare_resume", "resume_branch") and isinstance(payload, str):
+            try:
+                request = load_object(payload, "payload_json")
+            except ValueError:
+                request = None
+            if isinstance(request, dict) and request.get("workflow") in ("textbook_plan", "resume_branch"):
+                return {"action": "done", "result_json": dump(mock_workflow(request, available))}
+        return protocol_step(body)
+    return steps
+
+
+def read_body(source):
+    if source == "-":
+        return load_object(sys.stdin.buffer.read().decode("utf-8-sig"), "stdin")
+    return read_json(source)
+
+
 def execute_command(args):
     if bool(args.case) == bool(args.request_file):
         raise ValueError("请给出一个联调样例名，或使用 --request-file 传业务请求。")
@@ -184,10 +206,10 @@ def execute_command(args):
         mode, model_name = "mock", None
     else:
         model = ChatModel.from_env()
-        mode, model_name = "local_model", model.name
+        mode, model_name = "offline_model", model.name
         result = execute_workflow(request, model, on_model_call=calls.append)
     if args.receipt:
-        receipt = {"mode": mode, "workflow_version": LOCAL_WORKFLOW_VERSION, "model": model_name,
+        receipt = {"mode": mode, "teaching_version": TEACHING_VERSION, "model": model_name,
                    "observed_at": datetime.now(timezone.utc).isoformat(),
                    "duration_ms": round((perf_counter() - started) * 1000), "model_calls": calls,
                    "request": request, "response": result}
@@ -198,21 +220,9 @@ def execute_command(args):
 
 
 def serve_command(args):
-    if args.mock:
-        available = cases()
-
-        def execute(request, **_):
-            return mock_workflow(request, available)
-
-        mode = "mock"
-    else:
-        model = ChatModel.from_env()
-
-        def execute(request, **options):
-            return execute_workflow(request, model, **options)
-
-        mode = "local_model"
-    with create_server(args.host, args.port, execute, mode=mode) as server:
+    steps = mock_steps(cases()) if args.mock else protocol_step
+    mode = "mock" if args.mock else "declarations"
+    with create_server(args.host, args.port, mode=mode, steps=steps) as server:
         print(f"Teaching service ({mode}) listening on http://{args.host}:{server.server_port}", flush=True)
         try:
             server.serve_forever()
@@ -226,6 +236,11 @@ def run(args):
     if args.command == "serve":
         serve_command(args)
         return None
+    if args.command == "step":
+        return dump(protocol_step(read_body(args.body)))
+    if args.command == "validate":
+        body = read_body(args.body)
+        return dump(protocol_validate(body.get("kind"), body.get("request"), body.get("output")))
     if args.command == "teaching-config":
         return dump(teaching_config(args.role, args.operation))
     if args.command == "tool-replay":
@@ -280,7 +295,11 @@ def cli():
     service = sub.add_parser("serve", help="start the HTTP endpoint used by the application worker")
     service.add_argument("--host", default="127.0.0.1")
     service.add_argument("--port", type=int, default=8787)
-    service.add_argument("--mock", action="store_true", help="use exact fixture responses for local integration")
+    service.add_argument("--mock", action="store_true", help="replay the shared fixtures instead of the live declarations")
+    step = sub.add_parser("step", help="run one pure teaching step from a JSON body")
+    step.add_argument("body", help="JSON file with the step body, or - for stdin")
+    validate = sub.add_parser("validate", help="check a teaching result from a JSON body")
+    validate.add_argument("body", help="JSON file with kind, request and output, or - for stdin")
     remote = sub.add_parser("invoke", help="call a published deployment using its environment configuration")
     remote.add_argument("case")
     remote.add_argument("--result-path")

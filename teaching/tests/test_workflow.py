@@ -166,6 +166,44 @@ class Workflows(unittest.TestCase):
         draft["nodes"][0]["activities"][0]["objective_ids"] = ["outside"]
         self.expect_issue(self.stage(sample, "prepare_review", draft_json=dump(draft)), "UNKNOWN_OBJECTIVE")
 
+    def test_nodes_need_stable_knowledge_points(self):
+        sample = self.samples["textbook"]
+        draft = self.draft()
+        draft["nodes"][0].pop("knowledge_points")
+        self.expect_issue(self.stage(sample, "prepare_review", draft_json=dump(draft)), "MISSING_KNOWLEDGE_POINTS")
+        draft = self.draft()
+        draft["nodes"][1]["knowledge_points"] = []
+        self.expect_issue(self.stage(sample, "prepare_review", draft_json=dump(draft)), "MISSING_KNOWLEDGE_POINTS")
+        draft = self.draft()
+        draft["nodes"][0]["knowledge_points"].append({
+            "id": "kp_ttl_expiry", "title": "按权威数据更新的时刻计算到期。",
+            "source_refs": draft["nodes"][0]["source_refs"],
+        })
+        self.expect_issue(self.stage(sample, "prepare_review", draft_json=dump(draft)), "KNOWLEDGE_POINT_MISMATCH")
+        draft = self.draft()
+        draft["nodes"][1]["knowledge_points"][0]["source_refs"] = []
+        self.expect_issue(self.stage(sample, "prepare_review", draft_json=dump(draft)), "EMPTY_ARRAY")
+
+    def test_checklist_may_cite_a_public_video(self):
+        sample = deepcopy(self.samples["textbook-3"])
+        data = sample["request"]["input"]
+        data["source_catalog"].append({
+            "id": "src_video_ttl", "revision": 1, "media_type": "video/mp4",
+            "title": "公开课：一次网页访问里的查询与缓存",
+            "url": "https://example.edu/videos/dns-ttl", "accessed_at": "2026-11-22T02:00:00Z",
+            "episodes": [{"title": "第 3 讲 缓存到期怎么算", "duration_seconds": 420}],
+        })
+        video = {"kind": "source", "id": "src_video_ttl", "revision": 1}
+        data["source_catalog"][-1]["episodes"][0]["duration_seconds"] = 0
+        self.expect_issue(self.stage(sample, "prepare_textbook"), "INVALID_EPISODE")
+        data["source_catalog"][-1]["episodes"][0]["duration_seconds"] = 420
+        sample["expected"]["result"]["items"].append({
+            "title": "看第 3 讲再练一次到期计算",
+            "reason_md": "第 3 讲「缓存到期怎么算」共 7 分钟，按教材例子演示取得时刻加 TTL。",
+            "source_refs": [video],
+        })
+        validate_response(sample["request"], sample["expected"])
+
     def test_textbook_plan_cannot_cite_different_location_or_revision(self):
         sample = self.samples["textbook"]
         draft = self.draft()

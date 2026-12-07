@@ -10,6 +10,15 @@ from collections import deque
 
 SCHEMA_VERSION = "1.0"
 
+RELATION_KINDS = ("prerequisite", "shared_concept", "analogy", "related")
+EDGE_KINDS = ("prerequisite", "related")
+FEEDBACK_CATEGORIES = ("supplement", "misunderstanding", "error", "insufficient_basis")
+SEVERITIES = ("low", "medium", "high")
+INDEPENDENCE = ("unaided", "with_reference", "with_hint")
+HINT_STATUS = ("suggested", "retracted", "dismissed")
+RECORD_KINDS = ("note", "question", "answer", "explanation", "exercise", "feedback",
+                "branch_summary", "merge_summary", "exam_review", "imported")
+
 
 def contract_error(code, message, path):
     return ValueError({"code": code, "message": message, "path": path})
@@ -169,6 +178,12 @@ def resume_context(data):
     for objective in objectives:
         text_at(objective.get("id"), "input.focus_node.objectives.id")
         text_at(objective.get("text"), "input.focus_node.objectives.text")
+    knowledge_points = node.get("knowledge_points")
+    if knowledge_points is not None:
+        for point in objects_at(knowledge_points, "input.focus_node.knowledge_points"):
+            text_at(point.get("id"), "input.focus_node.knowledge_points.id")
+            text_at(point.get("title"), "input.focus_node.knowledge_points.title")
+            refs_at(point.get("source_refs"), "input.focus_node.knowledge_points.source_refs")
 
     origin = object_at(data.get("origin_question"), "input.origin_question")
     origin_key = record_key(origin, "input.origin_question")
@@ -211,7 +226,8 @@ def resume_context(data):
     available = record_refs | supplied_sources
     return {
         "focus": focus,
-        "focus_node": {"title": node.get("title"), "objectives": objectives},
+        "focus_node": {"title": node.get("title"), "objectives": objectives,
+                       **({} if knowledge_points is None else {"knowledge_points": knowledge_points})},
         "origin_question": origin,
         "branch_records": branch,
         "allowed_refs": [ref for ref in refs if ref_key(ref, "input.allowed_refs") in available],
@@ -252,7 +268,7 @@ def textbook_input(data):
     section_ids = ids_at(scope.get("section_ids"), "input.scope.section_ids", nonempty=True)
     sections = index_by(objects_at(data.get("sections"), "input.sections"), "section_id", "input.sections")
     refs_at(data.get("assessment_refs"), "input.assessment_refs")
-    objects_at(data.get("source_catalog"), "input.source_catalog")
+    validate_catalog(objects_at(data.get("source_catalog"), "input.source_catalog"))
     nodes = objects_at(data.get("existing_nodes"), "input.existing_nodes")
     for node in nodes:
         existing_node_key(node)
@@ -291,10 +307,36 @@ def textbook_refs(data, sections):
                 refs.append({**ref, "locator": locator})
         if source.get("excerpt_md"):
             refs.append({**ref, "locator": source["locator"]} if source.get("locator") else ref)
+        if is_video(source):
+            # A public video has no excerpt to locate; the whole source version stays citable.
+            refs.append(ref)
     unique = {}
     for ref in refs:
         unique.setdefault(ref_key(ref, "input source refs"), ref)
     return unique
+
+
+def is_video(source):
+    return bool(source.get("episodes")) or str(source.get("media_type", "")).startswith("video")
+
+
+def validate_catalog(sources):
+    """Public sources stay verifiable: a link needs its title and access time, a video its episodes."""
+    for index, source in enumerate(sources):
+        path = f"input.source_catalog[{index}]"
+        text_at(source.get("id"), f"{path}.id")
+        revision_at(source.get("revision"), f"{path}.revision")
+        for part_index, part in enumerate(objects_at(source.get("sections", []), f"{path}.sections")):
+            text_at(part.get("title"), f"{path}.sections[{part_index}].title")
+        if "url" in source:
+            text_at(source.get("title"), f"{path}.title")
+            text_at(source.get("accessed_at"), f"{path}.accessed_at")
+        for episode_index, episode in enumerate(objects_at(source.get("episodes", []), f"{path}.episodes")):
+            episode_path = f"{path}.episodes[{episode_index}]"
+            text_at(episode.get("title"), f"{episode_path}.title")
+            duration = episode.get("duration_seconds")
+            require(isinstance(duration, int) and not isinstance(duration, bool) and duration > 0,
+                    "INVALID_EPISODE", episode_path, "公开视频分集须给出可核查的时长。")
 
 
 def existing_node_key(node):
@@ -331,6 +373,7 @@ def validate_plan(plan, data, sections):
 def validate_nodes(nodes, allowed):
     goals = {}
     activities = {}
+    knowledge = {}
     for node_id, node in nodes.items():
         path = f"result.nodes.{node_id}"
         require(node.get("kind") == "mainline", "INVALID_NODE_KIND", path, "教材计划节点应为主线节点。")
@@ -340,10 +383,10 @@ def validate_nodes(nodes, allowed):
         goals[node_id] = set(objectives)
         for objective in objectives.values():
             text_at(objective.get("text"), f"{path}.objectives.text")
+        validate_knowledge_points(node, path, allowed, knowledge)
         reading = object_at(node.get("reading"), f"{path}.reading")
         text_at(reading.get("intro_md"), f"{path}.reading.intro_md")
         text_list(reading.get("steps"), f"{path}.reading.steps", nonempty=True)
-        text_list(reading.get("key_points"), f"{path}.reading.key_points", nonempty=True)
         refs_at(reading.get("source_refs"), f"{path}.reading.source_refs", allowed, nonempty=True)
         node_activities = index_by(objects_at(node.get("activities"), f"{path}.activities", nonempty=True), "id", path)
         for activity_id, activity in node_activities.items():
@@ -356,6 +399,21 @@ def validate_nodes(nodes, allowed):
             refs_at(activity.get("source_refs"), f"{activity_path}.source_refs", allowed, nonempty=True)
             activities[(node_id, activity_id)] = targets
     return goals, activities
+
+
+def validate_knowledge_points(node, path, allowed, knowledge):
+    """Knowledge points carry stable IDs, and one ID keeps one title across the plan."""
+    require(isinstance(node.get("knowledge_points"), list) and node["knowledge_points"],
+            "MISSING_KNOWLEDGE_POINTS", f"{path}.knowledge_points", "每个计划节点须给出带稳定 ID 的知识点。")
+    points = index_by(objects_at(node.get("knowledge_points"), f"{path}.knowledge_points", nonempty=True),
+                      "id", f"{path}.knowledge_points")
+    for point_id, point in points.items():
+        point_path = f"{path}.knowledge_points.{point_id}"
+        title = text_at(point.get("title"), f"{point_path}.title")
+        refs_at(point.get("source_refs"), f"{point_path}.source_refs", allowed, nonempty=True)
+        known = knowledge.setdefault(point_id, title)
+        require(known == title, "KNOWLEDGE_POINT_MISMATCH", point_path,
+                "同一知识点 ID 在不同节点出现时须对齐到同一标题。")
 
 
 def validate_routes(raw_routes, intent, goals):
@@ -471,6 +529,15 @@ def step_prepare_textbook(args, request, data):
 
 def section_analysis_snapshot(data, section):
     return {"goal": data["goal"], "intent": data["intent"], "source_ref": section["source_ref"]}
+
+
+def step_analyze_section(args):
+    """Hand one prepared section to the executor as the next generation input."""
+    prepared = load_object(args.get("section_json"), "section_json")
+    section = object_at(prepared.get("section"), "section_json.section")
+    section_id = text_at(section.get("section_id"), "section_json.section.section_id")
+    text_at(section.get("text_md"), "section_json.section.text_md")
+    return {"action": "run", "context_json": dump(prepared), "section_id": section_id}
 
 
 def load_analysis_rows(value):
@@ -660,6 +727,8 @@ STEPS = {
 
 def run_step(args):
     step = args["step"]
+    if step == "analyze_section":
+        return step_analyze_section(args)
     if step == "append_analysis":
         return step_append_analysis(args)
 

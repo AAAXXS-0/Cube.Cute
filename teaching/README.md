@@ -4,17 +4,44 @@
 
 教材编排先检查范围，再逐节分析，全局编排后独立解题并对照验收。草案有可修补问题时，修补一次再重新验收。支线续学从应用传入的焦点和原文版本出发，返回讲解、下一步和实际使用的出处。
 
-## 当前代码与目标形态
+## 接口
 
-`serve` 目前仍是旧形态：`POST /workflows` 由教学端跑完模型再返回结果。按 `08-teaching-executor.md`，要改成声明与步骤接口，模型调用交给后端。待改清单：
+`python -m teaching.run serve` 启动，默认监听 `127.0.0.1:8787`，只监听回环、不做鉴权。进程无状态，可随时重启或更换模型。
 
-- `http_service.py` 的 `/workflows`、`/workflows/events` 换成 `/config`、`/steps`、`/validate`。
-- `local_runner.py` 里「步骤 → 提示词」的映射改成由步骤函数返回 `prompt`、`context_json` 和 `tools`，驱动方只按 `action` 推进。
-- `model_client.py` 只保留给离线自测，不再是产品路径。
-- `teaching_tools.py` 的 `TOOLS` 从四个扩到 `06-agent-tools.md` 的十二个，分资料与原文、学习状态与证据、关系与提示、焦点与待办四组。
-- `teaching_tools.py` 的 `TASKS` 补 keeper 的新操作：`find_recurring_misconception`、`find_conflict`、`trace_impact`、`normalize_records`。`teacher/ask` 要开放 `search_public_sources`，否则支线里无法判断是否已长成独立课程。
-- `workflow.py` 的节点输出补带稳定 ID 的 `knowledge_points`，替换原来无 ID 的 `key_points`。
-- `normalize_records` 的正文按 Obsidian 原生写法产出：库内关联用 `[[wikilink]]`，关系类型放 front matter 键，稳定 `id` 放 front matter，出处不进正文。规则见 `docs` 分支的 `record-normalization-draft.md`。
+| 方法及路径 | 输入 | 输出 |
+| --- | --- | --- |
+| GET `/health` | 无 | `{ data: { mode, teaching_version } }`。`mode` 为 `declarations` 或 `mock` |
+| POST `/config` | `{ role, operation }` | `{ data: { system_prompt, tools } }`，`tools` 每项含 `name, description, parameters` |
+| POST `/steps` | `{ step, payload_json, ...inputs }` | `{ data: { action, ... } }` |
+| POST `/validate` | `{ kind, request, output }` | `{ data: { outcome, issues } }` |
+
+请求体不是 JSON 对象时返回 400 `INVALID_JSON`，契约错误返回 422 `{ error: { code, message, details } }`，未知路径返回 404。`/steps` 是纯函数，同输入同输出，不调模型、不读应用数据。
+
+`/steps` 的 `action`：
+
+| `action` | 返回字段 | 后端接着做什么 |
+| --- | --- | --- |
+| `generate` | `stage, prompt, context_json, tools, next_step, next_input`，分节产物带 `section_id`，修补带 `repair_round` | 用 `prompt`、`context_json` 和 `tools` 调模型并按需执行工具，把生成文本作为 `next_input` 传给 `next_step` |
+| `continue` | `prepare_textbook` 返回 `section_inputs`；`append_analysis` 返回 `analysis_json`、`row`、`section_id` | 继续按步骤驱动，后端自己累积 `analysis_json` |
+| `done` | `result_json` | 读业务结果包，走 `/validate` 和应用侧核对后发布 |
+| `needs_source` | `result_json`、`issues` | 结束任务，按契约返回待补件范围 |
+
+两个工作流的第一步是 `prepare_textbook` 和 `prepare_resume`（`resume_branch` 可作为别名传入）。其余步骤名由上一步的 `next_step` 给出，后端不需要预先知道教学内部的步骤序列。`repair_round` 由后端原样回传，教学端据此决定是否还允许修补。
+
+`/validate` 的 `kind` 为 `textbook_plan`、`resume_branch` 或 `role/operation`。
+
+### 需要设计确认的扩展
+
+`08-teaching-executor.md` 只列了 `generate`、`done`、`needs_source` 三个动作，并要求 `prepare_textbook` 返回 `section_inputs`、`append_analysis` 做归一化。这两处无法用三个动作表达，因此本实现补了两处扩展，请设计师确认：
+
+- 第四个动作 `continue`，用于交回分节输入和归一化后的分节产物。
+- `generate` 额外带 `next_step` 和 `next_input`，让后端不必硬编码教学步骤序列。
+
+另有三个操作在契约的「其他教学操作的最小返回」表里没有单独条目，按任务书和验收表实现，字段也请确认：`teacher/plan_intake`（编排前的目标确认）、`teacher/review_back`（强制回学建议）、`teacher/pick_expression`（主动挑选待核查内容）。
+
+### mock 模式
+
+`serve --mock` 的 `/health` 报 `mock`。此时 `/steps` 对工作流的第一步直接回放 `examples.json` 的样例结果（`action: done`），请求与样例不匹配时返回 `MOCK_CASE_NOT_FOUND`，其余步骤仍走真实步骤函数。`/config` 和 `/validate` 在两种模式下相同。用途是让后端在没有模型时也能跑通任务、幂等和发布链路。
 
 ## 离线自测与实跑
 
@@ -34,6 +61,8 @@ python -B -m teaching.run serve
 
 `execute --request-file <文件>` 可接实际业务 JSON，传 `-` 则读 UTF-8 标准输入。`--receipt` 保存原请求、结果、调用模式、流程版本和各阶段的模型及耗时。`execute <样例> --mock` 与 `serve --mock` 用固定样例联调。产品验收使用真实模型的回执与应用结果。
 
+离线 runner 按 `action` 推进，与后端走同一套步骤函数。它不执行教学工具，工具相关的验收要在后端执行器里跑。
+
 如果只有 Codex 内置的 Python，可将命令里的 `python` 换成 `& $teachingPython`。
 
 ```powershell
@@ -42,20 +71,16 @@ $teachingPython = Join-Path $env:USERPROFILE '.cache\codex-runtimes\codex-primar
 
 ## 与应用后端交接
 
-服务默认监听 `127.0.0.1:8787`，只监听回环、不做鉴权。进程无状态，可随时重启或更换模型。
-
-| 方法及路径 | 输入 | 输出 |
-| --- | --- | --- |
-| GET `/health` | 无 | `{ data: { mode, teaching_version } }` |
-| POST `/config` | `{ role, operation }` | `{ data: { system_prompt, tools } }`，`tools` 每项含 `name, description, parameters` |
-| POST `/steps` | `{ step, payload_json, ...inputs }` | `{ data: { action, ... } }` |
-| POST `/validate` | `{ kind, request, output }` | `{ data: { outcome, issues } }` |
-
-`/steps` 是纯函数，同输入同输出，不调模型、不读应用数据。`action` 为 `generate` 时返回 `prompt`、`context_json`、`tools` 和可选的 `section_id`，由后端调模型、跑工具，把生成文本作为下一步输入；`action` 为 `done` 时带 `result_json`；`action` 为 `needs_source` 时按契约返回待补件范围。
-
-`prepare_textbook` 返回的 `section_inputs` 由后端逐节驱动：每节一次 `generate`，再调 `append_analysis` 归一化，后端累积 `analysis_json`。分节之间没有依赖，后端可并行，也可按节落盘后单独重跑。进程内自测见 [execute_workflow](local_runner.py) 的 `analysis_json` 和 `on_section`。
+`prepare_textbook` 返回的 `section_inputs` 由后端逐节驱动：每节一次 `analyze_section`（`generate`），再调 `append_analysis` 归一化，后端累积 `analysis_json`。分节之间没有依赖，后端可并行，也可按节落盘后单独重跑。进程内自测见 [execute_workflow](local_runner.py) 的 `analysis_json` 和 `on_section`，HTTP 侧的同一套驱动见 [test_local_runner.py](tests/test_local_runner.py) 的 `drive`。
 
 后端执行器发进度事件 `started / model_call / section / result / error`，只作进度通知，唯一权威结果是最终业务结果包。断点存在应用侧，按任务和 `section_id` 保存。教学端只复用与本轮目标、意图和来源定位匹配且有效的分节分析。
+
+单步和校验也可以在命令行复跑：
+
+```powershell
+python -B -m teaching.run step <步骤请求 JSON 或 ->
+python -B -m teaching.run validate <校验请求 JSON 或 ->
+```
 
 ## 联调样例
 
@@ -79,11 +104,13 @@ python -B -m teaching.run execute resume-alt --mock
 
 7 天路线和 3 天清单用例沿用任务书规则。清单的工作流 `result` 以 `{kind, items, note_md}` 交付，应用补自己的 `graph_id`。接入时由后端按共用契约核对这一映射。命令和测试读取本分支的[样例快照](examples.json)，短教材在 [fixtures](fixtures/network-mini-textbook.md)。
 
-本地测试覆盖独立验题、修补后再验收、章节重试、来源版本、路线与活动结构。模型传输测试用本机模拟模型接口，验证请求、故障及重试。T4 的教学提示词在 [teacher-keeper.md](prompts/teacher-keeper.md)。[补充用例](fixtures/teaching-cases.json) 包含 merge、Keeper 复核、考中规则回应、勘误、作废和考后复盘，配合 `examples.json` 里的 `goal_flow`、`feedback_case`、`keeper_case` 联调。
+`teaching/examples.json` 与 `docs` 分支的 `docs/development/examples.json` 保持同一份内容，测试在两处都在时比对。这一轮同步的内容：节点级 `knowledge_points`（带稳定 ID）、`shared_concept` 关系、`insufficient_basis` 反馈样例、记录响应的 `record_kind`、关联提示的 `hint_id/knowledge_point_id/source_refs`、`purpose: records` 上传与 `/nodes/:id/related` 样例、公开视频来源、`imported` 记录的 `node_id` 为空。
+
+本地测试覆盖独立验题、修补后再验收、章节重试、来源版本、路线与活动结构、步骤协议和操作校验。模型传输测试用本机模拟模型接口，验证请求、故障及重试。T4 的教学提示词在 [teacher-keeper.md](prompts/teacher-keeper.md)。[补充用例](fixtures/teaching-cases.json) 包含 merge、关联复核、考中规则回应、勘误、作废、考后复盘、十二个工具的调用记录和 `operations` 下的操作输出样例，配合 `examples.json` 里的 `goal_flow`、`feedback_case`、`insufficient_basis_case`、`keeper_case`、`records_flow` 联调。
 
 ## T4 教学工具
 
-按 `docs` 分支的 `06-agent-tools.md` 启用对应工具。目标形态是十二个工具分四组：资料与原文、学习状态与证据、关系与提示、焦点与待办。`teaching_config(role, operation)` 生成系统提示词与本任务可用的函数声明，声明含 `name, description, parameters`。后端执行器把声明交给模型，用本次教学任务的学习者、焦点和资料范围执行真实工具处理器。工具调用成功后，应用按契约登记本次可引用的版本和位置。工具在所有生成步骤可用，包括教材编排的分节分析和全局编排。
+按 `docs` 分支的 `06-agent-tools.md` 启用对应工具。十二个工具分四组：资料与原文、学习状态与证据、关系与提示、焦点与待办。`teaching_config(role, operation)` 生成系统提示词与本任务可用的函数声明，声明含 `name, description, parameters`。后端执行器把声明交给模型，用本次教学任务的学习者、焦点和资料范围执行真实工具处理器。工具调用成功后，应用按契约登记本次可引用的版本和位置。工具在所有生成步骤可用，包括教材编排的分节分析和全局编排。
 
 按场景开放，单次任务实际暴露的工具通常在三到六个之间，不把十二个工具一次交给模型。
 
@@ -95,12 +122,16 @@ python -B -m teaching.run execute resume-alt --mock
 | Teacher 核查 | `read_reference`、`get_learning_state`、`search_learner_statements` |
 | Teacher 主动挑选待核查内容 | `list_pending_expressions` |
 | Teacher 复核关联 | `list_related_hints`、`read_hint` |
+| Teacher 强制回学建议 | `read_reference`、`get_learning_state`、`list_relations` |
 | Teacher 目标开局、备考、教材补充 | `search_public_sources`、`read_public_source`、`list_source_structure` |
-| Keeper 找关联 | `search_study_records`、`search_learner_statements`、`list_relations`、`get_learning_state` |
-| Keeper 重复误解、跨分支冲突、影响面追溯 | `search_learner_statements`、`list_relations` |
+| Teacher 编排前的目标确认 | `list_source_structure`、`read_reference` |
+| Keeper 找关联 | `search_study_records`、`read_reference`、`search_learner_statements`、`list_relations`、`get_learning_state` |
+| Keeper 重复误解、跨分支冲突、影响面追溯 | `search_learner_statements`、`list_relations`、`read_reference` |
 | Keeper 资料整理 | `read_reference`、`list_relations` |
 | 整理与合并 | `read_reference`、`list_relations`、`get_learning_state` |
 | 考中规则问答和后台验题 | 使用各自的任务快照，禁用全部教学检索工具 |
+
+`06-agent-tools.md` 的场景表没有给 keeper 列出 `read_reference`，但工具表写明「两者拿到引用后读该版原文」，而关联、重复误解和影响面都要引用读到的版本，因此这三个场景都开放了它。
 
 以下命令输出模型配置和 A10 的本地复跑记录。
 
@@ -113,6 +144,8 @@ python -B -m teaching.run tool-replay teacher_during_exam
 ```
 
 `tool-replay` 读取 `examples.json` 的 `tool_cases` 与补充的无关关联样例，输出标为 `mock`。本地校验检查工具场景、版本及定位、候选归属和读取后可引用的范围。实际联调中还要根据原文检查推荐和关联是否有教学用途，并在应用中核对跨图权限、真实搜索与考中限制。
+
+`06-agent-tools.md` 把「四组工具各补至少一个用例」列为应用后端的交付。本分支在 [teaching-cases.json](fixtures/teaching-cases.json) 里补了学习状态、历次表达、关系与提示、焦点与待办和教材目录的调用记录，用于教学端自测；共享 `examples.json` 的 `tool_cases` 仍由后端按同一契约补齐。
 
 ## 后续恢复平台接入
 
