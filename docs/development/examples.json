@@ -42,6 +42,7 @@
           "args":{"query":"缓存到期边界 数轴 半开区间","scope":"learner_history","limit":3},
           "response":{"data":{"matches":[{
             "ref":{"kind":"record","id":"rec_interval_note","revision":1},
+            "record_kind":"note",
             "title":"半开区间笔记",
             "excerpt_md":"半开区间 [a,b) 含左端点，不含右端点。"
           }]}}
@@ -51,12 +52,13 @@
           "args":{"ref":{"kind":"record","id":"rec_interval_note","revision":1}},
           "response":{"data":{
             "ref":{"kind":"record","id":"rec_interval_note","revision":1},
+            "record_kind":"note",
             "title":"半开区间笔记",
             "body_md":"半开区间 [a,b) 含左端点，不含右端点。数轴有助于看出边界值属于哪一边。"
           }}
         }
       ],
-      "expected":{"relation_kind":"analogy","source_ref":{"kind":"record","id":"rec_interval_note","revision":1}}
+      "expected":{"relation_kind":"analogy","source_refs":[{"kind":"record","id":"rec_interval_note","revision":1}]}
     },
     "teacher_public_source": {
       "role": "teacher",
@@ -94,6 +96,71 @@
         "args":{"query":"本场涉及的 TTL 例题","scope":"focus_node"},
         "response":{"error":{"code":"EXAM_LOCKED","message":"计时作答的规则对话未开放教学检索。","details":{}}}
       }]
+    },
+    "teacher_learning_state": {
+      "role": "teacher",
+      "operation": "check",
+      "calls": [{
+        "tool":"get_learning_state",
+        "args":{"node_ref":{"kind":"node","id":"node_b","revision":1}},
+        "response":{"data":{
+          "completion":false,
+          "evidence":[{
+            "objective_id":"obj_ttl_sources",
+            "independence":"with_hint",
+            "demonstrated":"按提示算出到期时刻",
+            "record_ref":{"kind":"record","id":"rec_ttl_expression","revision":2},
+            "assessment_md":"按提示修订后能算出到期时刻，尚无独立表现。"
+          }],
+          "difficulties":[{
+            "feedback_ref":{"kind":"record","id":"rec_ttl_expression","revision":1},
+            "target_record_ref":{"kind":"record","id":"rec_ttl_expression","revision":1},
+            "category":"error",
+            "severity":"high",
+            "anchor_quote":"TTL 从权威数据更新的时刻开始算",
+            "hint_md":"用课文例子中解析器取得旧记录的时刻画起点。",
+            "resolved":true
+          }],
+          "prerequisites":[{
+            "node_ref":{"kind":"node","id":"node_a","revision":1},
+            "completed":true,
+            "used_by_objective_id":"obj_ttl_sources",
+            "reason_md":"解释旧答案来源需要区分权威数据与递归解析器缓存。"
+          }]
+        }}
+      }],
+      "expected":{"independent_evidence":false}
+    },
+    "teacher_hint_retraction": {
+      "role": "teacher",
+      "operation": "review_related",
+      "calls": [{
+        "tool":"list_related_hints",
+        "args":{"node_ref":{"kind":"node","id":"node_b","revision":1},"status":"suggested"},
+        "response":{"data":{"hints":[{
+          "hint_id":"suggestion_wrong_interval",
+          "relation_kind":"prerequisite",
+          "target_node_ref":{"kind":"node","id":"node_interval","revision":1},
+          "knowledge_point_id":"kp_ttl_expiry",
+          "reason_md":"学习 TTL 必须先完成区间表示。",
+          "source_refs":[{"kind":"record","id":"rec_interval_note","revision":1}],
+          "focus_revision_at_creation":3,
+          "status":"suggested"
+        }]}}
+      },{
+        "tool":"read_hint",
+        "args":{"hint_id":"suggestion_wrong_interval"},
+        "response":{"data":{
+          "hint_id":"suggestion_wrong_interval",
+          "relation_kind":"prerequisite",
+          "reason_md":"学习 TTL 必须先完成区间表示。",
+          "source_refs":[{"kind":"record","id":"rec_interval_note","revision":1}],
+          "focus_at_creation":{"graph_id":"g_network","node_id":"node_b","revision":3},
+          "task_snapshot":{"objective_id":"obj_ttl_sources"},
+          "created_at":"2026-11-22T02:00:00Z"
+        }}
+      }],
+      "expected":{"decision":"retract"}
     }
   },
   "feedback_case": {
@@ -145,11 +212,36 @@
       "assessment_md": "能独立算出到期时刻，并指出递归解析器使用可用旧缓存的条件。"
     }
   },
+  "insufficient_basis_case": {
+    "submitted": {
+      "id": "rec_ttl_ambiguous", "graph_id": "g_network", "node_id": "node_b", "revision": 1,
+      "kind": "explanation", "created_at": "2026-11-22T02:03:00Z",
+      "body_md": "缓存到期之后，解析器就一定拿到新地址。",
+      "refs": [{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"缓存与 TTL"}}]
+    },
+    "teacher_output": {
+      "reply_md": "这句话还缺一个条件，先确认你指的是哪一次查询。",
+      "used_refs": [{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"缓存与 TTL"}}],
+      "feedback": [
+        {
+          "target_record_ref": {"kind":"record","id":"rec_ttl_ambiguous","revision":1},
+          "category": "insufficient_basis", "severity": "low",
+          "anchor_quote": "缓存到期之后，解析器就一定拿到新地址",
+          "hint_md": "这句话没有给出查询时刻，也没有说明解析器是否重新查询，无法判断它在哪种情况下成立。补上其中一条才能判断。",
+          "refs": [{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"缓存与 TTL"}}]
+        }
+      ],
+      "evidence": [],
+      "suggestions": []
+    },
+    "expected": {"category": "insufficient_basis", "requires_correction": false}
+  },
   "keeper_case": {
     "prior_graph": {"id":"g_math","mode":"goal","title":"离散数学中的区间","goal":"用区间表示一组数或时刻。","status":"sparse"},
     "prior_node": {
       "id": "node_interval", "graph_id": "g_math", "revision": 1, "kind": "predicted",
       "title": "半开区间", "objectives": [{"id":"obj_half_open","text":"判断一个数是否属于给定的半开区间。"}],
+      "knowledge_points": [],
       "reading": null, "activities": [], "source_refs": []
     },
     "prior_record": {
@@ -158,17 +250,65 @@
       "body_md": "半开区间 [a,b) 含左端点，不含右端点。数轴有助于看出边界值属于哪一边。"
     },
     "related": {
-      "id": "suggestion_interval", "status": "suggested", "relation_kind": "analogy",
+      "hint_id": "suggestion_interval", "status": "suggested", "relation_kind": "analogy",
       "target_node_ref": {"kind":"node","id":"node_b","revision":1},
-      "source_ref": {"kind":"record","id":"rec_interval_note","revision":1},
+      "knowledge_point_id": "kp_ttl_expiry",
+      "source_refs": [{"kind":"record","id":"rec_interval_note","revision":1}],
       "reason_md": "可以把本例缓存有效期画成一段半开区间，便于看出恰好到期时的边界。"
     },
     "incorrect_variant": {
-      "id": "suggestion_wrong_interval", "status": "retracted", "relation_kind": "prerequisite",
+      "hint_id": "suggestion_wrong_interval", "status": "retracted", "relation_kind": "prerequisite",
       "target_node_ref": {"kind":"node","id":"node_b","revision":1},
-      "source_ref": {"kind":"record","id":"rec_interval_note","revision":1},
+      "knowledge_point_id": "kp_ttl_expiry",
+      "source_refs": [{"kind":"record","id":"rec_interval_note","revision":1}],
       "reason_md": "学习 TTL 必须先完成区间表示。", "correction_md": "半开区间只是画时间线时可用的类比。本例可直接按取得时刻和 TTL 计算。"
+    },
+    "shared_concept": {
+      "hint_id": "suggestion_shared_ttl_unit", "status": "suggested", "relation_kind": "shared_concept",
+      "target_node_ref": {"kind":"node","id":"node_goal_ttl","revision":1},
+      "knowledge_point_id": "kp_ttl_unit",
+      "source_refs": [
+        {"kind":"source","id":"src_rfc1035","revision":1,"locator":{"section":"§3.2.1 Format"}},
+        {"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"缓存与 TTL"}}
+      ],
+      "reason_md": "两处都在各自语境里用秒表示一条记录可缓存的时长，保留各自的来源和适用范围。"
     }
+  },
+  "records_flow": {
+    "upload": {
+      "method": "POST",
+      "path": "/api/v1/graphs/g_network/sources",
+      "body": {"purpose":"records"},
+      "source_ref": {"kind":"source","id":"src_notes_pdf","revision":1}
+    },
+    "imported_record": {
+      "id": "rec_imported_ttl",
+      "graph_id": "g_network",
+      "node_id": null,
+      "revision": 1,
+      "kind": "imported",
+      "created_at": "2026-11-22T02:00:00Z",
+      "body_md": "## 到期时刻\n\n到期时刻等于取得时刻加上当时的 [[TTL 的单位为秒。|TTL]]。\n\n> [!warning] 存疑：原 PDF 第 3 页表格",
+      "refs": [{"kind":"source","id":"src_notes_pdf","revision":1,"locator":{"page":3}}],
+      "knowledge_point_ids": ["kp_ttl_unit"]
+    },
+    "knowledge_points": [
+      {"id":"kp_ttl_unit","title":"TTL 的单位为秒。","source_refs":[{"kind":"source","id":"src_notes_pdf","revision":1,"locator":{"page":3}}]}
+    ],
+    "relation_candidates": [
+      {
+        "relation_kind": "shared_concept",
+        "from_knowledge_point_id": "kp_ttl_unit",
+        "to_node_ref": {"kind":"node","id":"node_b","revision":1},
+        "to_knowledge_point_id": "kp_ttl_expiry",
+        "reason_md": "两处都用秒表示一条记录可缓存的时长，保留各自的来源和适用范围。",
+        "source_refs": [{"kind":"source","id":"src_notes_pdf","revision":1,"locator":{"page":3}}],
+        "status": "suggested"
+      }
+    ],
+    "issues": [
+      {"code":"UNREADABLE_CONTENT","severity":"note","message":"原 PDF 第 3 页的表格抽取失真，请核对原件。"}
+    ]
   },
   "sources": [
     {
@@ -203,6 +343,18 @@
       "url": "https://www.rfc-editor.org/rfc/rfc9110.html#section-3.4",
       "accessed_at": "2026-11-22T02:00:00Z",
       "sections": [{"title":"§3.4 Messages","excerpt_md":"HTTP 客户端发送请求，服务器用一个或多个响应传达处理结果，消息包含用于表达语义的控制数据。"}]
+    },
+    {
+      "id": "src_video_ttl",
+      "revision": 1,
+      "media_type": "video/mp4",
+      "title": "公开课：一次网页访问里的查询与缓存",
+      "url": "https://example.edu/videos/dns-ttl",
+      "accessed_at": "2026-11-22T02:00:00Z",
+      "episodes": [
+        {"title":"第 3 讲 缓存到期怎么算","duration_seconds":420},
+        {"title":"第 4 讲 权威更新与旧缓存","duration_seconds":380}
+      ]
     }
   ],
   "textbook_flow": {
@@ -221,10 +373,10 @@
         "kind": "mainline",
         "title": "DNS 查询",
         "objectives": [{"id":"obj_roles","text":"能用一条地址查询说明递归解析器与权威服务器各自提供什么。"}],
+        "knowledge_points": [{"id":"kp_dns_roles","title":"区分权威数据与递归解析器的作答。","source_refs":[{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"DNS 查询和记录"}}]}],
         "reading": {
           "intro_md": "用一次域名更新认识查询角色。",
           "steps": ["先读例子，再画出客户端、递归解析器与权威服务器三者。"],
-          "key_points": ["区分权威数据与递归解析器的作答。"],
           "source_refs": [{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"DNS 查询和记录"}}]
         },
         "activities": [
@@ -246,10 +398,10 @@
         "kind": "mainline",
         "title": "缓存与 TTL",
         "objectives": [{"id":"obj_ttl_sources","text":"能结合 TTL 剩余时间和答案来源，说明为什么更新后一次查询仍可能得到旧地址。"}],
+        "knowledge_points": [{"id":"kp_ttl_expiry","title":"按记录取得时刻计算到期，再判断可能的答案来源。","source_refs":[{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"缓存与 TTL"}}]}],
         "reading": {
           "intro_md": "用到期时刻解释一次旧答案。",
           "steps": ["读 10:00:00 的例子，画三时刻时间线。"],
-          "key_points": ["按记录取得时刻计算到期，再判断可能的答案来源。"],
           "source_refs": [{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"缓存与 TTL"}}]
         },
         "activities": [
@@ -271,10 +423,10 @@
         "kind": "mainline",
         "title": "HTTP 消息",
         "objectives": [{"id":"obj_http","text":"能在给定访问日志中辨认 HTTP 请求行和响应状态。"}],
+        "knowledge_points": [{"id":"kp_http_status","title":"GET 示意请求，200 属于响应状态。","source_refs":[{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"HTTP 请求与响应"}}]}],
         "reading": {
           "intro_md": "从两条日志辨认 HTTP 请求与响应。",
           "steps": ["读 GET 与 200 的例子，对照它们各自经过的方向。"],
-          "key_points": ["GET 示意请求，200 属于响应状态。"],
           "source_refs": [{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"HTTP 请求与响应"}}]
         },
         "activities": [
@@ -296,6 +448,7 @@
         "kind": "branch",
         "title": "为什么更新后仍有旧地址",
         "objectives": [{"id":"obj_ttl_sources","text":"能结合 TTL 剩余时间和答案来源，说明为什么更新后一次查询仍可能得到旧地址。"}],
+        "knowledge_points": [],
         "reading": null,
         "activities": [],
         "source_refs": []
@@ -307,6 +460,7 @@
         "kind": "exam",
         "title": "DNS 与缓存短测",
         "objectives": [{"id":"obj_ttl_sources","text":"能结合 TTL 剩余时间和答案来源，说明为什么更新后一次查询仍可能得到旧地址。"}],
+        "knowledge_points": [],
         "reading": null,
         "activities": [],
         "source_refs": []
@@ -349,6 +503,7 @@
       "kind": "branch",
       "title": "为什么更新后仍有旧地址",
       "objectives": [{"id":"obj_ttl_sources","text":"能结合 TTL 剩余时间和答案来源，说明为什么更新后一次查询仍可能得到旧地址。"}],
+      "knowledge_points": [],
       "reading": null,
       "activities": [],
       "source_refs": [],
@@ -435,10 +590,10 @@
               "kind": "mainline",
               "title": "缓存与 TTL",
               "objectives": [{"id":"obj_ttl_sources","text":"能结合 TTL 剩余时间和答案来源，说明为什么更新后一次查询仍可能得到旧地址。"}],
+              "knowledge_points": [{"id":"kp_ttl_expiry","title":"按记录取得时刻计算到期，再判断可能的答案来源。","source_refs":[{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"缓存与 TTL"}}]}],
               "reading": {
                 "intro_md": "用到期时刻解释一次旧答案。",
                 "steps": ["读 10:00:00 的例子，画三时刻时间线。"],
-                "key_points": ["按记录取得时刻计算到期，再判断可能的答案来源。"],
                 "source_refs": [{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"缓存与 TTL"}}]
               },
               "activities": [
@@ -522,6 +677,7 @@
               "kind": "branch",
               "title": "为什么更新后仍有旧地址",
               "objectives": [{"id":"obj_ttl_sources","text":"能结合 TTL 剩余时间和答案来源，说明为什么更新后一次查询仍可能得到旧地址。"}],
+              "knowledge_points": [],
               "reading": null,
               "activities": [],
               "source_refs": [],
@@ -609,6 +765,41 @@
             "created_at": "2026-11-22T02:00:00Z"
           }
         }
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/graphs/g_network/sources",
+        "expected_status": 202,
+        "response": {
+          "data": {
+            "source_ref": {"kind":"source","id":"src_notes_pdf","revision":1},
+            "purpose": "records",
+            "parse_status": "queued",
+            "job_id": "job_normalize_01"
+          }
+        },
+        "body": {"purpose":"records"},
+        "headers": {"Idempotency-Key":"records-01"}
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/nodes/node_b/related",
+        "expected_status": 200,
+        "response": {
+          "data": {
+            "hints": [
+              {
+                "hint_id": "suggestion_interval",
+                "relation_kind": "analogy",
+                "target_node_ref": {"kind":"node","id":"node_interval","revision":1},
+                "knowledge_point_id": "kp_ttl_expiry",
+                "reason_md": "可以把本例缓存有效期画成一段半开区间，便于看出恰好到期时的边界。",
+                "source_refs": [{"kind":"record","id":"rec_interval_note","revision":1}],
+                "status": "suggested"
+              }
+            ]
+          }
+        }
       }
     ]
   },
@@ -637,10 +828,10 @@
         "preparation": {
           "title": "DNS 查询",
           "objectives": [{"id":"obj_roles","text":"能用一条地址查询说明递归解析器与权威服务器各自提供什么。"}],
+          "knowledge_points": [{"id":"kp_rfc_dns_roles","title":"解析器可以查询或用已有结果，权威服务器提供其区域数据。","source_refs":[{"kind":"source","id":"src_rfc1035","revision":1,"locator":{"section":"§2.1 Overview"}}]}],
           "reading": {
             "intro_md": "先认识查询中的两个角色。",
             "steps": ["读 RFC 的概览和配套简述，再用一条查询画角色。"],
-            "key_points": ["解析器可以查询或用已有结果，权威服务器提供其区域数据。"],
             "source_refs": [{"kind":"source","id":"src_rfc1035","revision":1,"locator":{"section":"§2.1 Overview"}}]
           },
           "activities": [
@@ -667,10 +858,10 @@
         "preparation": {
           "title": "计算缓存的到期时刻",
           "objectives": [{"id":"obj_ttl_time","text":"能根据取得时间和 TTL 算出示例缓存的到期时刻。"}],
+          "knowledge_points": [{"id":"kp_ttl_unit","title":"TTL 的单位为秒。","source_refs":[{"kind":"source","id":"src_rfc1035","revision":1,"locator":{"section":"§3.2.1 Format"}}]}],
           "reading": {
             "intro_md": "把 TTL 放到简单时间线。",
             "steps": ["读 TTL 字段说明，把取得时刻加上持续秒数。"],
-            "key_points": ["TTL 的单位为秒。"],
             "source_refs": [{"kind":"source","id":"src_rfc1035","revision":1,"locator":{"section":"§3.2.1 Format"}}]
           },
           "activities": [
@@ -696,10 +887,10 @@
         "preparation": {
           "title": "HTTP 消息",
           "objectives": [{"id":"obj_http","text":"能在给定访问日志中辨认 HTTP 请求行和响应状态。"}],
+          "knowledge_points": [{"id":"kp_rfc_http_messages","title":"HTTP 请求与响应对应客户端和服务端。","source_refs":[{"kind":"source","id":"src_rfc9110","revision":1,"locator":{"section":"§3.4 Messages"}}]}],
           "reading": {
             "intro_md": "认出日志中的 HTTP 部分。",
             "steps": ["读消息定义，标出请求和响应。"],
-            "key_points": ["HTTP 请求与响应对应客户端和服务端。"],
             "source_refs": [{"kind":"source","id":"src_rfc9110","revision":1,"locator":{"section":"§3.4 Messages"}}]
           },
           "activities": [
@@ -727,10 +918,10 @@
         "kind": "predicted",
         "title": "DNS 查询",
         "objectives": [{"id":"obj_roles","text":"能用一条地址查询说明递归解析器与权威服务器各自提供什么。"}],
+        "knowledge_points": [{"id":"kp_rfc_dns_roles","title":"解析器可以查询或用已有结果，权威服务器提供其区域数据。","source_refs":[{"kind":"source","id":"src_rfc1035","revision":1,"locator":{"section":"§2.1 Overview"}}]}],
         "reading": {
           "intro_md": "先认识查询中的两个角色。",
           "steps": ["读 RFC 的概览和配套简述，再用一条查询画角色。"],
-          "key_points": ["解析器可以查询或用已有结果，权威服务器提供其区域数据。"],
           "source_refs": [{"kind":"source","id":"src_rfc1035","revision":1,"locator":{"section":"§2.1 Overview"}}]
         },
         "activities": [
@@ -752,10 +943,10 @@
         "kind": "predicted",
         "title": "计算缓存的到期时刻",
         "objectives": [{"id":"obj_ttl_time","text":"能根据取得时间和 TTL 算出示例缓存的到期时刻。"}],
+        "knowledge_points": [{"id":"kp_ttl_unit","title":"TTL 的单位为秒。","source_refs":[{"kind":"source","id":"src_rfc1035","revision":1,"locator":{"section":"§3.2.1 Format"}}]}],
         "reading": {
           "intro_md": "把 TTL 放到简单时间线。",
           "steps": ["读 TTL 字段说明，把取得时刻加上持续秒数。"],
-          "key_points": ["TTL 的单位为秒。"],
           "source_refs": [{"kind":"source","id":"src_rfc1035","revision":1,"locator":{"section":"§3.2.1 Format"}}]
         },
         "activities": [
@@ -910,10 +1101,10 @@
               "kind": "mainline",
               "title": "DNS 查询",
               "objectives": [{"id":"obj_roles","text":"能用一条地址查询说明递归解析器与权威服务器各自提供什么。"}],
+              "knowledge_points": [{"id":"kp_dns_roles","title":"区分权威数据与递归解析器的作答。","source_refs":[{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"DNS 查询和记录"}}]}],
               "reading": {
                 "intro_md": "用一次域名更新认识查询角色。",
                 "steps": ["先读例子，再画出客户端、递归解析器与权威服务器三者。"],
-                "key_points": ["区分权威数据与递归解析器的作答。"],
                 "source_refs": [{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"DNS 查询和记录"}}]
               },
               "activities": [
@@ -933,10 +1124,10 @@
               "kind": "mainline",
               "title": "缓存与 TTL",
               "objectives": [{"id":"obj_ttl_sources","text":"能结合 TTL 剩余时间和答案来源，说明为什么更新后一次查询仍可能得到旧地址。"}],
+              "knowledge_points": [{"id":"kp_ttl_expiry","title":"按记录取得时刻计算到期，再判断可能的答案来源。","source_refs":[{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"缓存与 TTL"}}]}],
               "reading": {
                 "intro_md": "用到期时刻解释一次旧答案。",
                 "steps": ["读 10:00:00 的例子，画三时刻时间线。"],
-                "key_points": ["按记录取得时刻计算到期，再判断可能的答案来源。"],
                 "source_refs": [{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"缓存与 TTL"}}]
               },
               "activities": [
@@ -956,10 +1147,10 @@
               "kind": "mainline",
               "title": "HTTP 消息",
               "objectives": [{"id":"obj_http","text":"能在给定访问日志中辨认 HTTP 请求行和响应状态。"}],
+              "knowledge_points": [{"id":"kp_http_status","title":"GET 示意请求，200 属于响应状态。","source_refs":[{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"HTTP 请求与响应"}}]}],
               "reading": {
                 "intro_md": "从两条日志辨认 HTTP 请求与响应。",
                 "steps": ["读 GET 与 200 的例子，对照它们各自经过的方向。"],
-                "key_points": ["GET 示意请求，200 属于响应状态。"],
                 "source_refs": [{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"HTTP 请求与响应"}}]
               },
               "activities": [
@@ -1054,10 +1245,10 @@
           "kind": "predicted",
           "title": "DNS 查询",
           "objectives": [{"id":"obj_roles","text":"能用一条地址查询说明递归解析器与权威服务器各自提供什么。"}],
+          "knowledge_points": [{"id":"kp_dns_roles","title":"区分权威数据与递归解析器的作答。","source_refs":[{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"DNS 查询和记录"}},{"kind":"source","id":"src_rfc1035","revision":1,"locator":{"section":"§2.1 Overview"}}]}],
           "reading": {
             "intro_md": "用一次域名更新认识查询角色。",
             "steps": ["先读例子，再画出客户端、递归解析器与权威服务器三者。"],
-            "key_points": ["区分权威数据与递归解析器的作答。"],
             "source_refs": [
               {"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"DNS 查询和记录"}},
               {"kind":"source","id":"src_rfc1035","revision":1,"locator":{"section":"§2.1 Overview"}}
@@ -1246,10 +1437,10 @@
               "kind": "mainline",
               "title": "DNS 查询",
               "objectives": [{"id":"obj_roles","text":"能用一条地址查询说明递归解析器与权威服务器各自提供什么。"}],
+              "knowledge_points": [{"id":"kp_dns_roles","title":"区分权威数据与递归解析器的作答。","source_refs":[{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"DNS 查询和记录"}}]}],
               "reading": {
                 "intro_md": "用一次域名更新认识查询角色。",
                 "steps": ["先读例子，再画出客户端、递归解析器与权威服务器三者。"],
-                "key_points": ["区分权威数据与递归解析器的作答。"],
                 "source_refs": [{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"DNS 查询和记录"}}]
               },
               "activities": [
@@ -1269,10 +1460,10 @@
               "kind": "mainline",
               "title": "缓存与 TTL",
               "objectives": [{"id":"obj_ttl_sources","text":"能结合 TTL 剩余时间和答案来源，说明为什么更新后一次查询仍可能得到旧地址。"}],
+              "knowledge_points": [{"id":"kp_ttl_expiry","title":"按记录取得时刻计算到期，再判断可能的答案来源。","source_refs":[{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"缓存与 TTL"}}]}],
               "reading": {
                 "intro_md": "用到期时刻解释一次旧答案。",
                 "steps": ["读 10:00:00 的例子，画三时刻时间线。"],
-                "key_points": ["按记录取得时刻计算到期，再判断可能的答案来源。"],
                 "source_refs": [{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"缓存与 TTL"}}]
               },
               "activities": [
@@ -1292,10 +1483,10 @@
               "kind": "mainline",
               "title": "HTTP 消息",
               "objectives": [{"id":"obj_http","text":"能在给定访问日志中辨认 HTTP 请求行和响应状态。"}],
+              "knowledge_points": [{"id":"kp_http_status","title":"GET 示意请求，200 属于响应状态。","source_refs":[{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"HTTP 请求与响应"}}]}],
               "reading": {
                 "intro_md": "从两条日志辨认 HTTP 请求与响应。",
                 "steps": ["读 GET 与 200 的例子，对照它们各自经过的方向。"],
-                "key_points": ["GET 示意请求，200 属于响应状态。"],
                 "source_refs": [{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"HTTP 请求与响应"}}]
               },
               "activities": [
@@ -1436,10 +1627,10 @@
             "kind": "mainline",
             "title": "DNS 查询",
             "objectives": [{"id":"obj_roles","text":"能用一条地址查询说明递归解析器与权威服务器各自提供什么。"}],
+            "knowledge_points": [{"id":"kp_dns_roles","title":"区分权威数据与递归解析器的作答。","source_refs":[{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"DNS 查询和记录"}}]}],
             "reading": {
               "intro_md": "用一次域名更新认识查询角色。",
               "steps": ["先读例子，再画出客户端、递归解析器与权威服务器三者。"],
-              "key_points": ["区分权威数据与递归解析器的作答。"],
               "source_refs": [{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"DNS 查询和记录"}}]
             },
             "activities": [
@@ -1518,10 +1709,10 @@
               "kind": "mainline",
               "title": "DNS 查询",
               "objectives": [{"id":"obj_roles","text":"能用一条地址查询说明递归解析器与权威服务器各自提供什么。"}],
+              "knowledge_points": [{"id":"kp_dns_roles","title":"区分权威数据与递归解析器的作答。","source_refs":[{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"DNS 查询和记录"}}]}],
               "reading": {
                 "intro_md": "用一次域名更新认识查询角色。",
                 "steps": ["先读例子，再画出客户端、递归解析器与权威服务器三者。"],
-                "key_points": ["区分权威数据与递归解析器的作答。"],
                 "source_refs": [{"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"DNS 查询和记录"}}]
               },
               "activities": [

@@ -24,15 +24,35 @@
 | POST `/steps` | `{ step, payload_json, ...inputs }` | `{ data: { action, ... } }`，见下表。 |
 | POST `/validate` | `{ kind, request, output }` | `{ data: { outcome, issues } }`。按教学端规则校验结构、来源与引用。 |
 
+教学服务自己的状态码与应用 `/api/v1` 的约定分开：
+
+| 情况 | 状态码与响应 |
+| --- | --- |
+| 请求体不是 JSON 对象 | 400 `INVALID_JSON` |
+| 契约字段错：未知步骤、未知工作流、`schema_version` 不对、`payload_json` 解析失败、缺必填字段 | 422，错误体 `{ error: { code, message, details: { path } } }` |
+| 内容或结果层面的问题：缺材料、输出不合法、引用越界 | 200，写进业务结果包的 `outcome` 与 `issues` |
+
+`/steps` 不因为「模型输出不合格」返回 422。输出是否合格由 `/validate` 判断，走业务失败包。
+
 `/steps` 是纯函数：同样的输入返回同样的输出，不调模型、不读应用数据。`action` 取值：
 
 | `action` | 含义 | 后端接着做什么 |
 | --- | --- | --- |
-| `generate` | 需要一次模型生成 | 用返回的 `prompt`、`context_json` 和 `tools` 调模型，按需执行工具，把生成文本作为下一步的输入。 |
+| `generate` | 需要一次模型生成 | 用返回的 `prompt`、`context_json` 和 `tools` 调模型，按需执行工具，把生成文本放进 `next_input` 指定的字段，再调 `next_step`。 |
+| `continue` | 给出中间产物，任务还没结束 | 不调模型，按返回的中间产物接着驱动下一步。 |
 | `done` | 已得到业务结果 | 读 `result_json`，走 `/validate` 和应用侧核对后发布。 |
 | `needs_source` | 缺关键材料 | 结束任务，按契约返回待补件范围。 |
 
-`generate` 可带 `section_id` 标记分节产物。`prepare_textbook` 返回的 `section_inputs` 由后端逐节驱动：每节一次 `generate`，再调 `append_analysis` 归一化，后端自己累积 `analysis_json`。分节之间没有依赖，后端可以并行，也可以按节落盘后单独重跑。`resume_branch` 一次生成即收尾。
+`generate` 必带 `next_step` 和 `next_input`：`next_step` 是这次生成之后要调的步骤名，`next_input` 是把生成文本放进下一步请求的哪个字段。**后端不写教学内部的步骤序列**，只按这两个字段走；顺序由教学端决定，这是分工表里「按什么顺序问」的落地方式。`generate` 可带 `section_id` 标记分节产物，可带 `repair_round` 标记修补轮次。
+
+`continue` 有两种返回形状：
+
+- `prepare_textbook` 返回 `{ action: "continue", section_inputs }`。后端按 `section_inputs` 逐节驱动：每节调一次 `analyze_section`（回 `generate`），再调 `append_analysis`。
+- `append_analysis` 返回 `{ action: "continue", section_id, analysis_json, row }`。`analysis_json` 是累计到当前的全部归一化结果，`row` 是本节那一条。后端自己累积 `analysis_json`，按 `section_id` 落盘。
+
+分节之间没有依赖，后端可以并行，也可以按节落盘后单独重跑。`resume_branch` 一次生成即收尾，不出现 `continue`。
+
+`serve --mock` 让 `/steps` 对工作流第一步（`prepare_textbook`、`prepare_resume`，`resume_branch` 是后者的别名）直接回放共用样例的结果，动作是 `done`；请求与样例不匹配时退回真实步骤函数。**mock 模式跳过 `continue` 和整条分节链路**，后端在 mock 下测不到分节驱动、按节落盘和断点重试，这三项只能在 `declarations` 模式验证。
 
 后端与教学端不在同一语言栈，按共同起步的默认栈走 HTTP。教学端的 `local_runner.py` 是同一套步骤函数的进程内客户端，只用于教学端自测和复跑，不是产品路径，也不由应用调用。
 
@@ -63,7 +83,7 @@
 ## 验收
 
 1. 用真实模型各跑一次 `textbook_plan` 和 `resume_branch`，核对 `request_id`、结构、引用版本和 `outcome`，并确认模型调用与工具调用都发生在后端进程。
-2. 跑长教材，中途断开后带已保存的分节产物重试，确认已完成的分节不重跑，最终结果与不中断时一致。
+2. 用 `declarations` 模式跑长教材，中途断开后带已保存的分节产物重试，确认已完成的分节不重跑，最终结果与不中断时一致。mock 模式跳过 `continue` 和分节链路，不能用它交差。
 3. 在教材编排的分节分析里让 teacher 主动用工具查一次公开资料，确认来源按版本登记进 `source_catalog`，不再依赖调用前预置快照。
 4. 至少一次模型超时、工具失败、输出不合法和缺材料，记录应用提示和重试行为。保留执行回执和应用侧 `job_id`。
 5. 教学端离线自测与后端执行跑同一份样例，两边结果结构一致。

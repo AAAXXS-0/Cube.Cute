@@ -62,7 +62,7 @@
 | --- | --- |
 | 发布完整或限时路线 | `{ kind: "published_routes", graph_id, route_refs }` |
 | 原图加教材或修订，等用户采纳 | `{ kind: "route_proposal", graph_id, suggestion_id, base_route_ref?, preview }`。预览展示复用、扩展、新增及范围检查。 |
-| 不足一周的限时清单 | `{ kind: "study_checklist", graph_id, items, note_md }`。每项含标题、建议理由和来源。来源可以是教材、公开资料或公开视频；推荐视频时按可核查的标题、分集和时长说明依据，不把视频标题里的通过承诺当依据。 |
+| 不足一周的限时清单 | `{ kind: "study_checklist", graph_id, items, note_md }`。每项含标题、建议理由和来源。来源可以是教材、公开资料或公开视频；推荐视频时按可核查的标题、分集和时长说明依据，不把视频标题里的通过承诺当依据。这份清单由 `textbook_plan` 工作流在 `intent=limited` 且 `days_available` 少于 7 天时产出，不经过 `teacher/limited`；`teacher/limited` 是从目标入口出发的限时规划，返回里程碑与候选。 |
 | 目标入口准备完成 | `{ kind: "goal_prepared", graph_id, milestone_id, candidate_ids }` |
 
 ## HTTP 约定
@@ -141,13 +141,18 @@ Teacher 与 keeper 共用资料检索、原文读取、学习状态查询和关�
 | 操作 | 模型输出并由应用核对 |
 | --- | --- |
 | 普通问答与核查 | `reply_md, used_refs, feedback, evidence, suggestions`。可无核查或证据。反馈项给 `target_record_ref, category, severity, anchor_quote, hint_md, explanation_md?, refs`。证据只指真实表现和存在的目标。应用写入后，任务返回 `record_ref, used_refs, feedback_refs, evidence_ids, suggestion_ids`，相应列表可以为空。 |
+| 主动挑选待核查内容 | `record_ref, reason_md`。只从 `list_pending_expressions` 给出的已保存表达里挑，草稿不进入核查。应用核对 `record_ref` 属于本次给出的候选后，再按核查流程处理；挑不出合适内容时返回空 `record_ref` 并说明原因。 |
 | 关联与回看 | `target_node_ref, knowledge_point_id?, relation_kind, reason_md, source_refs`。关系可用 `prerequisite/shared_concept/analogy/related`。应用补提示 ID 与状态。Teacher 复核按提示 ID 提出可选的 `correction_md`，应用校验当时的节点和出处。 |
 | 重复误解 | `concept_md, occurrences[]`。每条含 `record_ref, node_ref, feedback_ref?, category, severity, anchor_quote, resolved, corrected_by_ref?`。同一误解在不同时间、不同节点的证据链。是否影响当前教学由 teacher 判断，应用只保存证据链。 |
 | 跨分支冲突 | `concept_md, statements[]`。每条含 `record_ref, node_ref, branch_origin_ref?, excerpt_md, applicable_condition_md?`。指出两条说法冲突及各自适用条件，不替用户裁定哪条对。 |
 | 误解影响面 | `misconception_ref, affected[]`。每条含 `node_ref, knowledge_point_id?, relation_kind, reason_md, record_refs`。由新发现的误解反查可能受影响的旧内容，由用户选择是否回看。不自动改掌握度，不强制重学。 |
 | 资料整理 | `records[], knowledge_points[], relations[], issues`。字段和约束见[资料整理与知识点入库](../design/record-normalization-draft.md)。应用校验来源版本、知识点去重和合并归属后落库。 |
+| 导入问项 | `questions[], options[], summary_md`。每条问题含 `id, question_md, reason_md`；每个推荐选项含 `id, title_md, reason_md, focus_md, defer_md`，说明优先学什么、暂缓什么。应用按问题逐条收集回答，用户可跳过、改写或自己写。问项只影响编排输入，不产生学习记录，也不改已有图。 |
 | 目标与候选 | `milestone, candidates, source_catalog`。Teacher 的搜索结果需要可访问的来源或其保存摘录，待核实材料显式标明。候选引用已确认的来源与现有记录，应用保存后才允许被采纳。 |
-| 整理、修订和回学 | merge 返回 `summary_md, used_refs`。路线计划给基准及采用预览。回学建议含目标前置、两次记录版本及原因。三者均由应用决定写入与是否符合切焦条件。 |
+| 手动整理 | `summary_md, used_refs`。汇总结果有独立记录及出处，被选中的原始记录各自保留。写入与目标节点归属由应用决定。 |
+| 路线修订 | 给基准路线引用和采用后的预览（复用、扩展、新增及范围检查）。用户查看并确认后应用才提交新版本，旧路线与旧节点版本保留。 |
+| 强制回学 | `prerequisite_node_ref, evidence_record_refs, reason_md`。`evidence_record_refs` 至少两条，且都指向同一类卡点的原始记录版本；少于两条按 `INSUFFICIENT_REVIEW_EVIDENCE` 判失败并写进 `issues`，不产生强制返回。应用再核对前置边、完成状态和焦点可切条件后记录原因并执行回到前置，后继节点断点保留。 |
+| 考中规则问答 | 只输出 `reply_md`。不带 `used_refs`、`feedback`、`evidence`、`suggestions`，应用拒收。解题求助只给鼓励和规则说明，不在考中讲解。 |
 | 考中复核 | 只读当场题目版本和用户报告。输出 `item_id, checked_revision, disposition, reason_md, corrected_prompt_md?`，处理状态为 `keep/erratum/void`。发勘误或作废前由应用按当场版本、说明和剩余时间验证。私有参考解供考后复盘。 |
 | 考后讲题 | 读正式答卷、试题版本和勘误时间线，输出 `reply_md, used_refs, followup_practice?, evidence`。补练与答卷分开存，相关证据可关联对应的学习目标。 |
 
@@ -162,7 +167,11 @@ Teacher 与 keeper 共用资料检索、原文读取、学习状态查询和关�
 | 关联与回看 | 焦点节点版本与知识点；当前问题；本图与跨图已有关系摘要；已出现的提示 ID 与状态。 |
 | 重复误解与跨分支冲突 | 当前概念或误解的描述；焦点节点与相关分支的来源；已有反馈摘要。 |
 | 误解影响面 | 新发现误解的反馈引用；受影响范围候选（相关知识点与旧节点）。 |
+| 导入问项 | 已上传材料的来源引用与目录范围；用户已给出的目标、期限和考核资料；本次要问清的事项清单。 |
 | 目标与候选 | 学习目标、已有里程碑、已采纳候选、可用来源目录。 |
-| 整理、修订和回学 | 被选中的记录版本及原文；目标节点的目标与知识点；已有关系摘要。 |
+| 手动整理 | 被选中的记录版本及原文；目标节点的目标与知识点；已有关系摘要。 |
+| 路线修订 | 基准路线引用；已有节点与目标；待补教材的来源与目录。 |
+| 强制回学 | 后继节点版本与卡点描述；候选前置节点及其边；该前置的完成状态；已有反馈摘要。 |
+| 考中规则问答 | 本场规则、允许资料、剩余时间和用户问题。不带任何教学检索范围，也不带试题内容。 |
 | 考中复核 | 当场题目版本、用户报告、剩余时间。不带任何教学检索范围。 |
 | 考后讲题 | 正式答卷、试题版本、勘误时间线、相关节点与目标。 |

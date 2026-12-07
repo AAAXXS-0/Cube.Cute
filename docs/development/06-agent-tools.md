@@ -79,17 +79,21 @@
 | 普通问答 | 应用先传当前问题、课内目标、焦点节点版本和用户点名材料。Teacher 按需用 `search_study_records`、`read_reference`、`get_learning_state`、`search_learner_statements`、`list_relations`、`get_focus_origin`。支线内判断是否已长成独立课程时用 `search_public_sources`。 |
 | 表达核查 | Teacher 用 `read_reference` 读被核查版本，用 `get_learning_state` 了解已有证据和水平，用 `search_learner_statements` 判断是否重复误解。保留被纠正原稿及对应反馈的版本。 |
 | 主动挑选待核查内容 | Teacher 用 `list_pending_expressions` 在已保存表达中挑选，再走核查流程。草稿不进入核查。 |
-| Keeper 关联 | Keeper 用 `search_study_records`、`search_learner_statements`、`list_relations` 独立查找并给出处，用 `get_learning_state` 判断旧证据能解释什么。若 teacher 已引用同一资料，将关联去重。需要撤回时 teacher 用 `list_related_hints` 和 `read_hint` 按原任务快照复核并给理由。正文答复可先返回。 |
-| 重复误解与跨分支冲突 | Keeper 用 `search_learner_statements` 找出同一概念或同一误解的历次表达，输出重复误解的证据链，或指出两条说法冲突及其适用条件。是否影响当前教学由 teacher 判断。 |
-| 误解影响面追溯 | Teacher 核查出关键误解后，Keeper 用 `list_relations` 和 `search_learner_statements` 反查它可能影响过哪些旧内容，输出可回看的旧节点和记录。由用户选择是否回看，不自动改掌握度或强制重学。 |
+| Keeper 关联 | Keeper 用 `search_study_records`、`search_learner_statements`、`list_relations` 独立查找并给出处，用 `read_reference` 读回命中条目的原文，确认实际内容、当时版本和是否已有纠正，用 `get_learning_state` 判断旧证据能解释什么。若 teacher 已引用同一资料，将关联去重。需要撤回时 teacher 用 `list_related_hints` 和 `read_hint` 按原任务快照复核并给理由。正文答复可先返回。 |
+| 重复误解与跨分支冲突 | Keeper 用 `search_learner_statements` 找出同一概念或同一误解的历次表达，用 `list_relations` 判断相关知识点，用 `read_reference` 读回原文确认是不是同一个问题，再输出重复误解的证据链，或指出两条说法冲突及其适用条件。是否影响当前教学由 teacher 判断。 |
+| 误解影响面追溯 | Teacher 核查出关键误解后，Keeper 用 `list_relations` 和 `search_learner_statements` 反查它可能影响过哪些旧内容，用 `read_reference` 读回原文确认受影响范围，输出可回看的旧节点和记录。由用户选择是否回看，不自动改掌握度或强制重学。 |
+| 强制回学 | Teacher 用 `read_reference` 读两次卡点的原始记录版本，用 `get_learning_state` 核对前置的完成状态，用 `list_relations` 确认前置边。证据不足两条时只给解释和建议，不提强制回学；够两条才交应用复核。 |
+| 导入问项 | Teacher 用 `list_source_structure` 看已上传材料的目录范围，用 `read_reference` 读用户点名的原文，据此决定还要问清什么。输出只带问题与推荐选项，不带检索结果。 |
 | 从目标开局、备考与教材补充 | Teacher 用 `search_public_sources`、`read_public_source` 查找并核对来源，用 `list_source_structure` 判断已有教材覆盖了什么。应用将采用的来源登记进 `source_catalog`，候选和限时清单用这些来源。 |
 | 教材编排与支线续学 | `resume_branch` 直接消费原问题、支线原文和允许引用列表。`textbook_plan` 直接消费章节正文、资料目录与范围。两者的每个生成步骤都可按需调用工具补充依据，读到的来源按同一引用约定登记，不再依赖调用前预置快照。 |
 | 整理与合并 | 手动 merge 用 `read_reference` 读被选中的记录原文，用 `list_relations` 和 `get_learning_state` 判断汇总后的目标与已有关系。资料整理见[资料整理与知识点入库](../design/record-normalization-draft.md)。 |
+| 资料整理 | Keeper 用 `read_reference` 读各类来源的原文，用 `list_relations` 查已有关系，避免重复提出。抽取、规范化、去重合并、知识点对齐和存疑标注都由 keeper 判断；格式转换、定位、原件保存和落库由应用做。 |
 | 计时自测 | 作答中的用户对话只走规则问答，应用对该任务禁用全部教学检索工具，需要时返回 `EXAM_LOCKED`。后台验题另取该场题面和用户报告，交卷后的复盘恢复按需读取。 |
+| 考后复盘 | Teacher 用 `read_reference` 读正式答卷和试题版本，用 `get_learning_state` 看已有证据，用 `search_learner_statements` 找以前对同一概念的说法，用 `list_relations` 判断相关知识点。补练与答卷分开存。 |
 
 ## 谁交付
 
-- **应用后端**实现全部工具处理器和调用模型与工具的执行器，复用学习记录、版本读取、掌握证据、关系存储及来源存储。接入可替换的公开搜索和正文读取。语义召回首版即提供，检索服务可替换。在 [`examples.json`](examples.json) 的 `tool_cases` 中为四组工具各补至少一个用例，覆盖无命中、失效版本、跨图可见性、学习状态、提示撤回和考试限制。两段教学流程先用冻结快照跑，工具接入可并行。
+- **应用后端**实现全部工具处理器和调用模型与工具的执行器，复用学习记录、版本读取、掌握证据、关系存储及来源存储。接入可替换的公开搜索和正文读取。语义召回首版即提供，检索服务可替换。在 [`examples.json`](examples.json) 的 `tool_cases` 中为四组工具各补至少一个用例，覆盖无命中、失效版本、跨图可见性、学习状态、提示撤回和考试限制。这六项现在都在共用样例里：`teacher_no_match`、`teacher_missing_revision`、`keeper_cross_graph`、`teacher_learning_state`、`teacher_hint_retraction`、`teacher_during_exam`。教学包的扩展用例不要再重复这六条。两段教学流程先用冻结快照跑，工具接入可并行。
 - **产品与教学**把工具用法写进对应提示词和任务编排，声明每个操作和每个生成步骤可用的工具，规定何时主动查、何时继续解释、何时返回缺资料。用查到有用旧笔记、无关结果、版本缺失、重复误解、跨分支冲突和公开来源打不开的例子验收。
 - **前端**按现有引用、候选和关联接口显示结果。查找和读原文由应用执行器与工具处理器完成，用户从条目点回来源。
 

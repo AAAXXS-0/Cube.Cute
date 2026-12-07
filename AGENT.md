@@ -252,6 +252,18 @@
 - 采纳的是第一轮评审假设 C 的候选设计：局部看似错误的句子可能是反证法的临时假设，宁可说判断不了。
 - 这一类不算待修正问题，不影响节点完成或掌握判断，前端显示为「还缺什么」而不是错误标记。
 
+## 2026-12-07 执行器协议与操作契约补齐
+
+开发侧按实现反查文档，查出四处文档缺口，已补进 08、01、06、04、05。
+
+- `/steps` 补第四个动作 `continue`。`prepare_textbook` 回 `section_inputs`，`append_analysis` 回 `section_id + analysis_json + row`。原文档只列三个动作，却在正文里要求这两步，属于自相矛盾。
+- `generate` 必带 `next_step` 和 `next_input`。原文档只说「把生成文本作为下一步的输入」，后端得自己猜步骤序列，直接违反 08 分工表写的「教学端交按什么顺序问」。
+- 01 的最小返回表补 `teacher/pick_expression`、`teacher/plan_intake`、`teacher/exam_rules`，并把「整理、修订和回学」拆成手动整理、路线修订、强制回学三行。`pick_expression` 原本只有请求上下文行、没有输出行；`plan_intake` 是 04 T2 整段在写的设计功能却从没落契约；强制回学的「两次证据」原本只是散文，现在写成硬校验。
+- 06 的三个 keeper 场景行补 `read_reference`，「重复误解与跨分支冲突」还漏了 `list_relations`，与 04 T4 自相矛盾。另补导入问项、强制回学、资料整理、考后复盘四个场景行。
+- 教学服务状态码单独约定：400 是请求体不是 JSON 对象，422 是契约字段错，内容和结果问题走业务失败包。`/steps` 不因模型输出不合格返回 422，那是 `/validate` 的事。
+- `serve --mock` 跳过 `continue` 和整条分节链路，08 验收第 2 条必须用 `declarations` 模式跑，mock 不能交差。
+- `teacher_learning_state` 和 `teacher_hint_retraction` 两条工具用例搬进共用样例，共用样例现在覆盖 06 要求的六项。
+
 ## 三人开发交接
 
 从 [README](README.md) 找到三份任务书、共用开发契约、联调数据和验收流程。[设计索引](docs/design/design-index.md) 可回查原设计，用于开发的默认技术选型及待验证项见[共同起步](docs/development/00-start.md)。
