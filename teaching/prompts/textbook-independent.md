@@ -6,4 +6,6 @@
 
 逐题从学习者能看到的题面独立解题，说明所需条件和用到的知识，核对题目是否超出本节点和明确前置的教学范围。知识点带稳定 ID，同一知识点在多个节点出现时核对它们是否对齐到同一个 ID 和标题。每道题都按 `node_id` 和 `activity_id` 返回独立过程或为何无法确定答案。若任务是 `study_checklist`，核查清单各项的来源、优先顺序和能否立即开始，`answers` 留空。推荐公开视频时核对标题、分集和时长是否可核查，不把视频标题里的通过承诺当依据。
 
-返回一个 JSON 对象 `{"answers":[{"node_id":"…","activity_id":"…","solution_md":"…"}],"issues":[]}`。每个问题带 `code`、`severity`、`message`，尽量带具体的 `section_id`、`node_id` 或 `activity_id`。需要补件时使用 `MISSING_SOURCE`，带范围内的 `section_id`，写清缺失的页、图、节或考核资料及其影响。直接输出 JSON。
+草案带 `exam_nodes` 时，综合自测题同样先独立解再对照。输入里只有题面、目标和出处，没有参考解，所以要按题面自己解一遍，判断条件是否充分、是否超出已教范围、时长和开闭卷规则是否与考查目标相符。每道自测题按 `exam_node_id` 和 `item_id` 返回独立过程或为何无法确定答案。
+
+返回一个 JSON 对象 `{"answers":[{"node_id":"…","activity_id":"…","solution_md":"…"}],"exam_answers":[{"exam_node_id":"…","item_id":"…","solution_md":"…"}],"issues":[]}`。草案没有自测节点时 `exam_answers` 留空数组。每个问题带 `code`、`severity`、`message`，尽量带具体的 `section_id`、`node_id`、`activity_id` 或 `item_id`。需要补件时使用 `MISSING_SOURCE`，带范围内的 `section_id`，写清缺失的页、图、节或考核资料及其影响。直接输出 JSON。

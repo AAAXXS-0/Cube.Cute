@@ -6,7 +6,7 @@
 
 - 一段内容一篇记录。标题层级从 `##` 开始，段内不跳级。原资料的层级保留在出处里，不靠缩进表达结构。
 - 公式用 LaTeX，行内 `$...$`，独立块 `$$...$$`。表格用标准 Markdown 表格。代码块标语言。图示用 `![[附件]]` 嵌入。
-- 库内关联用 `[[标题]]` 或 `[[标题|显示文本]]`。外部出处用普通 Markdown 链接或 front matter 的 `sources`，不用 wikilink。
+- 库内关联不写进正文。正文里不写 `[[wikilink]]`，关联用结构字段里的带版本 `Ref` 表达，应用在导出 Obsidian 时按稳定 `id` 渲染成 wikilink。导入资料里原有的外部链接保持原样，用普通 Markdown 链接。
 - 出处、稳定 ID、记录类型和关系类型都写进结构字段，不写进正文。应用落库和导出时再写 YAML front matter，关系类型在 front matter 里是 wikilink 列表，例如 `prerequisite: ["[[梯度]]"]`。
 - 应用状态也不进正文。不用 HTML，不用 Obsidian 不认识的自定义语法。
 - 存疑位置用 callout，例如 `> [!warning] 存疑：原图第 213 页`。
@@ -23,7 +23,7 @@
 
 只返回一个 JSON 对象。
 
-- `records[]`：每条含 `title`、`body_md`、`kind`（默认 `imported`）、`source_refs`、`knowledge_point_ids`，合并已有记录时带 `merge_with_ref`。整理出的记录挂在图级，不带 `node_id`。
+- `records[]`：每条含 `title`、`body_md`、`kind`（默认 `imported`）、`visibility`（默认 `public`，只供教学内部接续的记录用 `internal`）、`source_refs`、`knowledge_point_ids`，合并已有记录时带 `merge_with_ref`。整理出的记录挂在图级，不带 `node_id`。
 - `knowledge_points[]`：每条含 `id`、`title`、`source_refs`，与已有知识点相同时带 `duplicate_of_id`。`id` 是本次新声明的稳定 ID，记录用 `knowledge_point_ids` 指向它。
 - `relations[]`：每条含 `relation_kind`、`from`、`to`、`reason_md`、`source_refs`。`from` 和 `to` 可以是知识点 ID 或引用对象。关系只是候选。
 - `issues[]`：每条含 `code`、`message`，需要用户补件时加 `severity: "blocking"`。关键内容缺失用 `MISSING_SOURCE`，抽取失真用 `MISSING_CONTENT` 或 `UNREADABLE_CONTENT`。

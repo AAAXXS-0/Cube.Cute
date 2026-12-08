@@ -15,9 +15,12 @@ EDGE_KINDS = ("prerequisite", "related")
 FEEDBACK_CATEGORIES = ("supplement", "misunderstanding", "error", "insufficient_basis")
 SEVERITIES = ("low", "medium", "high")
 INDEPENDENCE = ("unaided", "with_reference", "with_hint")
+DEMONSTRATED = ("recall", "execute", "explain", "transfer")
 HINT_STATUS = ("suggested", "retracted", "dismissed")
+VISIBILITY = ("public", "internal")
+VISUAL_FORMATS = ("mermaid", "svg", "html_sandbox")
 RECORD_KINDS = ("note", "question", "answer", "explanation", "exercise", "feedback",
-                "branch_summary", "merge_summary", "exam_review", "imported")
+                "branch_summary", "merge_summary", "exam_review", "imported", "visual_aid")
 
 
 def contract_error(code, message, path):
@@ -130,6 +133,13 @@ def refs_at(value, path, allowed=None, nonempty=False):
         require(key not in keys, "DUPLICATE_REF", path, f"引用 {key[1]} 重复。")
         keys.add(key)
     return keys
+
+
+def optional_ref(value, path):
+    """A reference field that may be absent or explicitly null, such as a branch origin."""
+    if value is None:
+        return None
+    return ref_key(value, path)
 
 
 def review_issues(value, path):
@@ -254,7 +264,11 @@ def resume_result(result, context):
     branch = {record_key(record, "input.branch_records") for record in context["branch_records"]}
     used_branch = {key[:3] for key in keys} & branch
     require(len(used_branch) <= 2, "TOO_MANY_BRANCH_REFS", "result.used_refs", "续学只需带回一两条相关记录。")
-    return {field: result[field] for field in ("reply_md", "used_refs", "next_step_md")}
+    summary = object_at(result.get("branch_summary"), "result.branch_summary")
+    text_list(summary.get("resolved_points"), "result.branch_summary.resolved_points")
+    text_list(summary.get("open_questions"), "result.branch_summary.open_questions")
+    refs_at(summary.get("verified_refs"), "result.branch_summary.verified_refs", allowed)
+    return {field: result[field] for field in ("reply_md", "used_refs", "next_step_md", "branch_summary")}
 
 
 def textbook_input(data):
@@ -264,6 +278,14 @@ def textbook_input(data):
     days = data.get("days_available")
     if intent == "limited" or days is not None:
         require(isinstance(days, int) and not isinstance(days, bool) and days >= 0, "INVALID_DAYS", "input.days_available", "请传入已确认的可用天数。")
+    if data.get("intake_answers") is not None:
+        object_at(data.get("intake_answers"), "input.intake_answers")
+    preference = data.get("visual_preference")
+    if preference is not None:
+        require(preference in ("none", "diagrams", "interactive"), "INVALID_VISUAL_PREFERENCE",
+                "input.visual_preference", "图示偏好须为 none、diagrams 或 interactive。")
+    if data.get("visual_style") is not None:
+        text_at(data.get("visual_style"), "input.visual_style")
     scope = object_at(data.get("scope"), "input.scope")
     section_ids = ids_at(scope.get("section_ids"), "input.scope.section_ids", nonempty=True)
     sections = index_by(objects_at(data.get("sections"), "input.sections"), "section_id", "input.sections")
@@ -363,6 +385,7 @@ def validate_plan(plan, data, sections):
 
     nodes = index_by(objects_at(plan.get("nodes"), "result.nodes", nonempty=True), "temp_id", "result.nodes")
     goals, activities = validate_nodes(nodes, allowed)
+    validate_exam_nodes(plan.get("exam_nodes", []), nodes, goals, allowed)
     full_members = validate_routes(plan.get("routes"), data["intent"], goals)
     validate_coverage(plan.get("coverage"), sections, nodes, full_members, allowed)
     validate_alignment(plan.get("practice_alignment"), activities)
@@ -388,6 +411,8 @@ def validate_nodes(nodes, allowed):
         text_at(reading.get("intro_md"), f"{path}.reading.intro_md")
         text_list(reading.get("steps"), f"{path}.reading.steps", nonempty=True)
         refs_at(reading.get("source_refs"), f"{path}.reading.source_refs", allowed, nonempty=True)
+        if reading.get("visual_aids") is not None:
+            validate_visual_aids(reading["visual_aids"], f"{path}.reading.visual_aids", allowed)
         node_activities = index_by(objects_at(node.get("activities"), f"{path}.activities", nonempty=True), "id", path)
         for activity_id, activity in node_activities.items():
             activity_path = f"{path}.activities.{activity_id}"
@@ -399,6 +424,51 @@ def validate_nodes(nodes, allowed):
             refs_at(activity.get("source_refs"), f"{activity_path}.source_refs", allowed, nonempty=True)
             activities[(node_id, activity_id)] = targets
     return goals, activities
+
+
+def validate_exam_nodes(raw_exam_nodes, nodes, goals, allowed):
+    """The optional self-test node carries a hidden item group aligned with the plan objectives."""
+    known_objectives = {objective_id for objective_ids in goals.values() for objective_id in objective_ids}
+    for exam in index_by(objects_at(raw_exam_nodes, "result.exam_nodes"), "temp_id", "result.exam_nodes").values():
+        path = f"result.exam_nodes.{exam['temp_id']}"
+        require(exam.get("kind") == "exam", "INVALID_NODE_KIND", path, "综合自测节点须标记为 exam。")
+        require(exam["temp_id"] not in nodes, "DUPLICATE_NODE_ID", path, "自测节点的临时 ID 不能与计划节点重复。")
+        text_at(exam.get("title"), f"{path}.title")
+        duration = exam.get("duration_seconds")
+        require(isinstance(duration, int) and not isinstance(duration, bool) and duration > 0,
+                "INVALID_DURATION", f"{path}.duration_seconds", "自测时长须为正整数秒。")
+        array_at(exam.get("allowed_materials", []), f"{path}.allowed_materials")
+        text_at(exam.get("rules_md"), f"{path}.rules_md")
+        objectives = index_by(objects_at(exam.get("objectives"), f"{path}.objectives", nonempty=True),
+                              "id", f"{path}.objectives")
+        for objective in objectives.values():
+            text_at(objective.get("text"), f"{path}.objectives.text")
+        require(set(objectives) <= known_objectives, "UNKNOWN_OBJECTIVE", path,
+                "自测节点声明的目标须来自本次计划的目标。")
+        items = index_by(objects_at(exam.get("exam_items"), f"{path}.exam_items", nonempty=True),
+                        "id", f"{path}.exam_items")
+        for item_id, item in items.items():
+            item_path = f"{path}.exam_items.{item_id}"
+            text_at(item.get("prompt_md"), f"{item_path}.prompt_md")
+            targets = set(ids_at(item.get("objective_ids"), f"{item_path}.objective_ids", nonempty=True))
+            require(targets <= known_objectives, "UNKNOWN_OBJECTIVE", item_path,
+                    "自测题目须指向本次计划的目标。")
+            refs_at(item.get("source_refs"), f"{item_path}.source_refs", allowed, nonempty=True)
+            text_at(item.get("solution_md"), f"{item_path}.solution_md")
+
+
+def validate_visual_aids(raw_aids, path, allowed):
+    """A reading may embed a visual aid or point at a stored `visual_aid` record."""
+    for index, aid in enumerate(objects_at(raw_aids, path)):
+        aid_path = f"{path}[{index}]"
+        if {"kind", "id", "revision"} <= aid.keys():
+            ref_key(aid, aid_path)
+            continue
+        require(aid.get("format") in VISUAL_FORMATS, "INVALID_VISUAL_FORMAT", aid_path,
+                "图示格式须为 mermaid、svg 或 html_sandbox。")
+        text_at(aid.get("title"), f"{aid_path}.title")
+        text_at(aid.get("content"), f"{aid_path}.content")
+        refs_at(aid.get("used_refs", []), f"{aid_path}.used_refs", allowed)
 
 
 def validate_knowledge_points(node, path, allowed, knowledge):
@@ -603,9 +673,21 @@ def step_collect_sections(args, request, data):
     return {"action": "run", "context_json": dump(context)}
 
 
+def exam_item_key(row, path):
+    return text_at(row.get("exam_node_id"), f"{path}.exam_node_id"), text_at(row.get("item_id"), f"{path}.item_id")
+
+
+def exam_item_keys(plan):
+    """Every hidden self-test item of a validated plan, keyed by its exam node and item id."""
+    return {(exam["temp_id"], item["id"])
+            for exam in plan.get("exam_nodes") or []
+            for item in exam.get("exam_items", [])}
+
+
 def checked_draft(args, data, sections):
     draft = load_object(args.get("draft_json"), "draft_json")
-    return draft, validate_plan(draft, data, sections)
+    activities = validate_plan(draft, data, sections)
+    return draft, activities, exam_item_keys(draft)
 
 
 def step_prepare_review(args, request, data):
@@ -613,7 +695,7 @@ def step_prepare_review(args, request, data):
     if issues:
         return finished(request, "needs_source", issues=issues)
     try:
-        draft, _ = checked_draft(args, data, sections)
+        draft, _, _ = checked_draft(args, data, sections)
     except ValueError as exc:
         return repair_or_fail(args, request, data, sections, [error_issue(exc)])
 
@@ -623,6 +705,14 @@ def step_prepare_review(args, request, data):
     else:
         # The independent pass reads the learner's question before seeing the proposed solution.
         context["draft"] = {key: draft[key] for key in ("routes", "coverage", "reuse")}
+        if draft.get("exam_nodes") is not None:
+            context["draft"]["exam_nodes"] = [
+                {**exam, "exam_items": [
+                    {key: item[key] for key in ("id", "objective_ids", "prompt_md", "source_refs")}
+                    for item in exam["exam_items"]
+                ]}
+                for exam in draft["exam_nodes"]
+            ]
         context["draft"]["nodes"] = [
             {**node, "activities": [
                 {key: activity[key] for key in ("id", "objective_ids", "prompt_md", "source_refs")}
@@ -633,7 +723,7 @@ def step_prepare_review(args, request, data):
     return {"action": "run", "context_json": dump(context)}
 
 
-def independent_review(args, activities):
+def independent_review(args, activities, exam_items):
     review = load_object(args.get("independent_json"), "independent_json")
     answered = set()
     for answer in objects_at(review.get("answers"), "independent_json.answers"):
@@ -642,6 +732,13 @@ def independent_review(args, activities):
         text_at(answer.get("solution_md"), "independent_json.answers.solution_md")
         answered.add(key)
     require(answered == activities.keys(), "INCOMPLETE_INDEPENDENT_CHECK", "independent_json.answers", "仍有题目缺少独立作答。")
+    exam_answered = set()
+    for answer in objects_at(review.get("exam_answers", []), "independent_json.exam_answers"):
+        key = exam_item_key(answer, "independent_json.exam_answers")
+        require(key in exam_items and key not in exam_answered, "INVALID_INDEPENDENT_CHECK", "independent_json.exam_answers", "自测题的独立作答必须逐题对应本次草案。")
+        text_at(answer.get("solution_md"), "independent_json.exam_answers.solution_md")
+        exam_answered.add(key)
+    require(exam_answered == exam_items, "INCOMPLETE_INDEPENDENT_CHECK", "independent_json.exam_answers", "综合自测题目缺少独立作答。")
     review_issues(review.get("issues"), "independent_json.issues")
     return review
 
@@ -650,9 +747,9 @@ def step_compare_review(args, request, data):
     sections, issues = textbook_input(data)
     if issues:
         return finished(request, "needs_source", issues=issues)
-    draft, activities = checked_draft(args, data, sections)
+    draft, activities, exam_items = checked_draft(args, data, sections)
     try:
-        independent = independent_review(args, activities)
+        independent = independent_review(args, activities, exam_items)
     except ValueError as exc:
         return repair_or_fail(args, request, data, sections, [error_issue(exc)])
     context = plan_context(data, sections)
@@ -665,8 +762,8 @@ def step_finish_textbook(args, request, data):
     if issues:
         return finished(request, "needs_source", issues=issues)
     try:
-        draft, activities = checked_draft(args, data, sections)
-        independent = independent_review(args, activities)
+        draft, activities, exam_items = checked_draft(args, data, sections)
+        independent = independent_review(args, activities, exam_items)
         review = load_object(args.get("review_json"), "review_json")
         checks = {key: review.get(key) for key in ("coverage", "prerequisites", "activities")}
         require(all(value in ("pass", "fail") for value in checks.values()), "INVALID_REVIEW", "review_json", "覆盖、前置和练习各须给出 pass 或 fail。")
@@ -687,6 +784,8 @@ def step_finish_textbook(args, request, data):
     if is_checklist(data):
         return finished(request, "ok", result={key: draft[key] for key in ("kind", "items", "note_md")})
     result = {key: draft[key] for key in ("nodes", "routes", "coverage", "practice_alignment", "reuse")}
+    if draft.get("exam_nodes") is not None:
+        result["exam_nodes"] = draft["exam_nodes"]
     result["verification"] = {**checks, "issues": findings}
     return finished(request, "ok", result=result)
 

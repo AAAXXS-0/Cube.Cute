@@ -4,8 +4,8 @@ from copy import deepcopy
 from pathlib import Path
 
 from .workflow import (
-    FEEDBACK_CATEGORIES, HINT_STATUS, RECORD_KINDS, RELATION_KINDS, SEVERITIES,
-    contract_error, object_at, objects_at, ref_key, refs_at, require, revision_at, text_at,
+    DEMONSTRATED, FEEDBACK_CATEGORIES, HINT_STATUS, RECORD_KINDS, RELATION_KINDS, SEVERITIES, VISIBILITY,
+    contract_error, object_at, objects_at, optional_ref, ref_key, refs_at, require, revision_at, text_at,
 )
 
 
@@ -14,7 +14,12 @@ BASE_PROMPT = PROMPTS / "teacher-keeper.md"
 OPERATION_PROMPTS = {
     "keeper/normalize_records": "normalize-records.md",
     "teacher/plan_intake": "plan-intake.md",
+    "teacher/workspace_scan": "workspace-scan.md",
+    "teacher/milestone_next": "milestone-next.md",
+    "teacher/visualize": "visualize.md",
+    "teacher/generate_exam": "generate-exam.md",
 }
+TRIGGER_ACTIONS = ("finish_expression", "save")
 
 REF_SCHEMA = {
     "type": "object",
@@ -42,7 +47,7 @@ TOOLS = {
         "required": ["query"],
     },
     "read_reference": {
-        "description": "按已知的 kind、id、revision 及位置读取该版原文。节点没有正文，改读 objectives、knowledge_points 和 activities。保留已有纠正的版本线索。",
+        "description": "按已知的 kind、id、revision 及位置读取该版原文，并返回结构化的库内 refs。节点没有正文，改读 objectives、knowledge_points 和 activities。保留已有纠正的版本线索。",
         "properties": {"ref": REF_SCHEMA},
         "required": ["ref"],
     },
@@ -52,7 +57,7 @@ TOOLS = {
         "required": ["source_ref"],
     },
     "search_public_sources": {
-        "description": "搜索与学习目标、考核范围或教材疑点有关的公开原始资料。返回的摘要用于选择候选。",
+        "description": "搜索与学习目标、限时规划、里程碑推进、考核范围或教材疑点有关的公开原始资料。返回的摘要用于选择候选。不用于支线普通问答里判断是否另开学习树。",
         "properties": {"query": QUERY, "limit": LIMIT},
         "required": ["query"],
     },
@@ -105,7 +110,7 @@ TOOLS = {
 }
 
 ASK = ("search_study_records", "read_reference", "get_learning_state", "search_learner_statements",
-       "list_relations", "get_focus_origin", "search_public_sources")
+       "list_relations", "get_focus_origin")
 CHECK = ("read_reference", "get_learning_state", "search_learner_statements")
 PLANNING = ("search_public_sources", "read_public_source", "list_source_structure")
 TEXTBOOK = ("search_study_records", "read_reference", "list_source_structure", "search_public_sources",
@@ -114,6 +119,11 @@ MERGE = ("read_reference", "list_relations", "get_learning_state")
 KEEPER = ("search_study_records", "read_reference", "search_learner_statements", "list_relations",
           "get_learning_state")
 MISCONCEPTION = ("search_learner_statements", "list_relations", "read_reference")
+SCAN = ("get_learning_state", "list_pending_expressions", "get_focus_origin")
+MILESTONE = ("get_learning_state", "search_study_records", "read_reference", "search_public_sources",
+             "read_public_source")
+VISUALIZE = ("read_reference", "get_learning_state")
+EXAM_SETUP = ("read_reference", "list_relations", "get_learning_state")
 
 TASKS = {
     "teacher": {
@@ -121,12 +131,16 @@ TASKS = {
         "suggest_next": ASK,
         "check": CHECK,
         "practice": CHECK,
+        "workspace_scan": SCAN,
         "pick_expression": ("list_pending_expressions",),
         "review_related": ("list_related_hints", "read_hint"),
         "exam_review": ("read_reference", "get_learning_state", "search_learner_statements", "list_relations"),
         "goal": PLANNING,
         "limited": PLANNING,
         "textbook_supplement": PLANNING,
+        "milestone_next": MILESTONE,
+        "visualize": VISUALIZE,
+        "generate_exam": EXAM_SETUP,
         "plan_intake": ("list_source_structure", "read_reference"),
         "merge": MERGE,
         "review_back": ("read_reference", "get_learning_state", "list_relations"),
@@ -178,12 +192,6 @@ def text_list_at(value, path):
     require(isinstance(value, list) and all(isinstance(item, str) and item for item in value),
             "INVALID_ARRAY", path, "需要非空文本数组。")
     return value
-
-
-def optional_ref(value, path):
-    if value is None:
-        return None
-    return ref_key(value, path)
 
 
 def check_search_study_records(args, data, path, state):
@@ -264,6 +272,9 @@ def check_read_reference(args, data, path, state):
         text_at(data.get("body_md"), f"{path}.data.body_md")
     elif kind == "record":
         require(data.get("record_kind") in RECORD_KINDS, "INVALID_RECORD_KIND", path, "记录原文须给出记录类型。")
+        if "visibility" in data:
+            require(data["visibility"] in VISIBILITY, "INVALID_VISIBILITY", f"{path}.data.visibility",
+                    "记录可见性须为 public 或 internal。")
         text_at(data.get("body_md"), f"{path}.data.body_md")
         for index, feedback in enumerate(objects_at(data.get("feedback_refs", []), f"{path}.data.feedback_refs")):
             ref_key(feedback, f"{path}.data.feedback_refs[{index}]")
@@ -283,9 +294,8 @@ def check_read_reference(args, data, path, state):
         text_list_at(data.get("objective_ids"), f"{path}.data.objective_ids")
         refs_at(data.get("source_refs"), f"{path}.data.source_refs")
     optional_ref(data.get("corrected_by_ref"), f"{path}.data.corrected_by_ref")
-    for index, link in enumerate(objects_at(data.get("links", []), f"{path}.data.links")):
-        text_at(link.get("wikilink"), f"{path}.data.links[{index}].wikilink")
-        optional_ref(link.get("ref"), f"{path}.data.links[{index}].ref")
+    for index, ref in enumerate(objects_at(data.get("refs", []), f"{path}.data.refs")):
+        ref_key(ref, f"{path}.data.refs[{index}]")
     state["refs"][key] = ref
 
 
@@ -311,7 +321,7 @@ def check_get_learning_state(args, data, path, state):
         text_at(item.get("objective_id"), f"{item_path}.objective_id")
         require(item.get("independence") in ("unaided", "with_reference", "with_hint"), "INVALID_INDEPENDENCE",
                 item_path, "未知的独立程度。")
-        text_at(item.get("demonstrated"), f"{item_path}.demonstrated")
+        require(item.get("demonstrated") in DEMONSTRATED, "INVALID_DEMONSTRATED", item_path, "未知的证据能力表现。")
         ref_key(item.get("record_ref"), f"{item_path}.record_ref")
         text_at(item.get("assessment_md"), f"{item_path}.assessment_md")
     for index, item in enumerate(objects_at(data.get("difficulties", []), f"{path}.data.difficulties")):
@@ -390,6 +400,11 @@ def check_get_focus_origin(args, data, path, state):
         origin_path = f"{path}.data.origin"
         object_at(origin, origin_path)
         ref_key(origin.get("node_ref"), f"{origin_path}.node_ref")
+        depth = origin.get("depth")
+        require(isinstance(depth, int) and not isinstance(depth, bool) and depth >= 1, "INVALID_BRANCH_DEPTH",
+                f"{origin_path}.depth", "来路须给出支线深度。")
+        if origin.get("parent_branch_id") is not None:
+            text_at(origin["parent_branch_id"], f"{origin_path}.parent_branch_id")
         text_at(origin.get("question_md"), f"{origin_path}.question_md")
         object_at(origin.get("checkpoint"), f"{origin_path}.checkpoint")
         text_at(origin.get("reason_md"), f"{origin_path}.reason_md")
@@ -401,6 +416,8 @@ def check_list_pending_expressions(args, data, path, state):
         expression_path = f"{path}.data.expressions[{index}]"
         ref_key(expression.get("record_ref"), f"{expression_path}.record_ref")
         require(expression.get("record_kind") in RECORD_KINDS, "INVALID_RECORD_KIND", expression_path, "未知的记录类型。")
+        require(expression.get("trigger_action") in TRIGGER_ACTIONS, "INVALID_TRIGGER_ACTION", expression_path,
+                "待核查表达须标明触发动作。")
         text_at(expression.get("excerpt_md"), f"{expression_path}.excerpt_md")
         text_at(expression.get("saved_at"), f"{expression_path}.saved_at")
         count = expression.get("feedback_count")

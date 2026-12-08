@@ -35,6 +35,10 @@ class Workflows(unittest.TestCase):
                  "solution_md": RATE_ANSWERS.get(activity["id"], activity["solution_md"])}
                 for node in draft.get("nodes", []) for activity in node["activities"]
             ],
+            "exam_answers": [
+                {"exam_node_id": exam["temp_id"], "item_id": item["id"], "solution_md": item["solution_md"]}
+                for exam in draft.get("exam_nodes") or [] for item in exam["exam_items"]
+            ],
             "issues": list(issues),
         }
 
@@ -253,6 +257,27 @@ class Workflows(unittest.TestCase):
         independent["answers"].pop()
         stage = self.stage(sample, "compare_review", draft_json=dump(draft), independent_json=dump(independent))
         self.expect_issue(stage, "INCOMPLETE_INDEPENDENT_CHECK")
+
+    def test_self_test_items_are_solved_before_the_reference_solution_is_seen(self):
+        sample = self.samples["textbook"]
+        draft = self.draft()
+        prepared = self.stage(sample, "prepare_review", draft_json=dump(draft))
+        exam = load_object(prepared["context_json"], "context_json")["draft"]["exam_nodes"][0]
+        self.assertEqual([item["id"] for item in exam["exam_items"]], ["item_dns_ttl"])
+        self.assertTrue(all("solution_md" not in item for item in exam["exam_items"]))
+        self.assertTrue(all(item["prompt_md"] for item in exam["exam_items"]))
+
+        independent = self.mock_independent(draft)
+        independent["exam_answers"].pop()
+        stage = self.stage(sample, "compare_review", draft_json=dump(draft), independent_json=dump(independent))
+        self.expect_issue(stage, "INCOMPLETE_INDEPENDENT_CHECK")
+
+        stray = self.mock_independent(draft)
+        stray["exam_answers"][0]["item_id"] = "item_not_in_this_plan"
+        stage = self.stage(sample, "compare_review", draft_json=dump(draft), independent_json=dump(stray))
+        self.expect_issue(stage, "INVALID_INDEPENDENT_CHECK")
+
+        self.assertEqual(self.result(self.complete_plan(sample, draft)), sample["expected"])
 
     def test_resume_pair_and_fallbacks(self):
         replies = []

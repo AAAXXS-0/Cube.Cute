@@ -2,7 +2,7 @@
 
 `teaching` 提供系统提示词、工具声明、步骤函数和校验规则。产品路径上的模型调用和工具调用由应用后端执行，本包不运行模型、不持有学习状态、不碰应用数据。`local_runner.py` 是同一套步骤函数的进程内客户端，只用于自测和复跑。应用后端负责模型与工具调用、学习图发布、焦点切换、版本保存及重试幂等。任务书、契约及开发进度在 `docs` 分支的 `docs/development/`，交接协议见 `08-teaching-executor.md`。
 
-教材编排先检查范围，再逐节分析，全局编排后独立解题并对照验收。草案有可修补问题时，修补一次再重新验收。支线续学从应用传入的焦点和原文版本出发，返回讲解、下一步和实际使用的出处。
+教材编排先检查范围，再逐节分析，全局编排后独立解题并对照验收。草案有可修补问题时，修补一次再重新验收。综合自测节点、隐藏题组和可选图示随编排一并备好，独立核查对自测题同样先解题再看参考解。支线续学从应用传入的焦点和原文版本出发，返回讲解、下一步、实际使用的出处，以及供后续接续的内部 `branch_summary`。
 
 ## 接口
 
@@ -32,7 +32,9 @@
 
 ### 与文档的对应
 
-`08-teaching-executor.md` 现在写明第四个动作 `continue`（`prepare_textbook` 回 `section_inputs`，`append_analysis` 回 `section_id + analysis_json + row`），并要求 `generate` 必带 `next_step` 和 `next_input`，后端不写教学内部的步骤序列。`01-contract.md` 补了 `teacher/plan_intake`、`teacher/review_back`、`teacher/pick_expression` 和 `teacher/exam_rules` 的最小返回与请求上下文。本实现与文档一致，没有待确认的扩展。
+`08-teaching-executor.md` 现在写明第四个动作 `continue`（`prepare_textbook` 回 `section_inputs`，`append_analysis` 回 `section_id + analysis_json + row`），并要求 `generate` 必带 `next_step` 和 `next_input`，后端不写教学内部的步骤序列。`01-contract.md` 补了 `teacher/plan_intake`、`teacher/review_back`、`teacher/pick_expression` 和 `teacher/exam_rules` 的最小返回与请求上下文。
+
+12-08 那一轮全面对齐也已落地：新增 `teacher/workspace_scan`、`teacher/milestone_next`、`teacher/visualize`、`teacher/generate_exam` 四个操作，`teacher/limited` 与教材限时对称遵守 7 天门槛，答复类操作补 `resolves_feedback_refs` 和 `clarification_options`，`resume_branch` 补 `branch_summary`，`textbook_plan` 补 `intake_answers`、`visual_preference`、`visual_style`、`exam_nodes` 和 `reading.visual_aids`，证据的 `demonstrated` 收敛为 `recall/execute/explain/transfer`，记录补 `visibility` 和 `visual_aid` 类型。引用规则改为库内一律用带版本 `Ref`，正文不写 `[[wikilink]]`，由应用在导出 Obsidian 时按稳定 `id` 渲染。`pick_expression` 的 `record_ref` 按契约恢复为必填，挑不出内容时走失败包，应用按「本轮不核查」处理。
 
 ### mock 模式
 
@@ -72,6 +74,8 @@ $teachingPython = Join-Path $env:USERPROFILE '.cache\codex-runtimes\codex-primar
 
 后端执行器发进度事件 `started / model_call / section / result / error`，只作进度通知，唯一权威结果是最终业务结果包。断点存在应用侧，按任务和 `section_id` 保存。教学端只复用与本轮目标、意图和来源定位匹配且有效的分节分析。
 
+`prepare_review` 交给模型的草案里，自测题只带题面、目标和出处，不带参考解。独立核查因此要对自测题同样先解一遍，返回的 `independent_json` 除 `answers` 外还要带 `exam_answers`（每项含 `exam_node_id`、`item_id`、`solution_md`）；草案没有 `exam_nodes` 时该数组留空。缺题按 `INCOMPLETE_INDEPENDENT_CHECK` 处理，与过关题一致。`compare_review` 才把草案参考解和独立作答一起交给对照验收。
+
 单步和校验也可以在命令行复跑：
 
 ```powershell
@@ -102,11 +106,11 @@ python -B -m teaching.run execute resume-alt --mock
 
 7 天路线和 3 天清单用例沿用任务书规则。清单的工作流 `result` 以 `{kind, items, note_md}` 交付，应用补自己的 `graph_id`。接入时由后端按共用契约核对这一映射。命令和测试读取本分支的[样例快照](examples.json)，短教材在 [fixtures](fixtures/network-mini-textbook.md)。
 
-`study_checklist` 由 `textbook_plan` 在 `intent=limited` 且 `days_available` 少于 7 天时产出，不经过 `teacher/limited`。`teacher/limited` 是从目标入口出发的限时规划，返回里程碑与候选。两者容易混，接入时按这一条区分。
+`study_checklist` 有两个来源，形状相同：教材入口由 `textbook_plan` 在 `intent=limited` 且 `days_available` 少于 7 天时产出；目标入口由 `teacher/limited` 在可用天数少于 7 天时产出。`teacher/limited` 不少于 7 天时返回限时 `milestone`、精简 `candidates` 和 `source_catalog`。两者容易混，接入时按入口区分。
 
-`teaching/examples.json` 与 `docs` 分支的 `docs/development/examples.json` 逐字节保持同一份内容，用 `python -m teaching.run check-examples` 比对，命令同时检查补充用例没有遮蔽共用样例。单元测试只读本仓文件。这一轮同步的内容：节点级 `knowledge_points`（带稳定 ID）、`shared_concept` 关系、`insufficient_basis` 反馈样例、记录响应的 `record_kind`、关联提示的 `hint_id/knowledge_point_id/source_refs`、`purpose: records` 上传与 `/nodes/:id/related` 样例、公开视频来源、`imported` 记录的 `node_id` 为空、`teacher_learning_state` 与 `teacher_hint_retraction` 两条工具用例。
+`teaching/examples.json` 与 `docs` 分支的 `docs/development/examples.json` 逐字节保持同一份内容，用 `python -m teaching.run check-examples` 比对，命令同时检查补充用例没有遮蔽共用样例。单元测试只读本仓文件。12-07 那一轮同步的内容：节点级 `knowledge_points`（带稳定 ID）、`shared_concept` 关系、`insufficient_basis` 反馈样例、记录响应的 `record_kind`、关联提示的 `hint_id/knowledge_point_id/source_refs`、`purpose: records` 上传与 `/nodes/:id/related` 样例、公开视频来源、`imported` 记录的 `node_id` 为空、`teacher_learning_state` 与 `teacher_hint_retraction` 两条工具用例。12-08 这一轮同步的内容：`proactive_scan_case`、`visualize_case`、`memory_cases`，以及 `goal_flow` 里的 `milestone_next`、`limited_goal_7d`、`limited_goal_3d`、`generate_exam` 和 `feedback_case` 里的 `fuzzy_clarification_case`、`partial_recheck_output`。`test_operations.py` 会把这些共用样例直接过一遍操作校验，改契约时先看它们。
 
-本地测试覆盖独立验题、修补后再验收、章节重试、来源版本、路线与活动结构、步骤协议和操作校验。模型传输测试用本机模拟模型接口，验证请求、故障及重试。T4 的教学提示词在 [teacher-keeper.md](prompts/teacher-keeper.md)。[补充用例](fixtures/teaching-cases.json) 包含 merge、关联复核、考中规则回应、勘误、作废、考后复盘、十二个工具的调用记录和 `operations` 下的操作输出样例，配合 `examples.json` 里的 `goal_flow`、`feedback_case`、`insufficient_basis_case`、`keeper_case`、`records_flow` 联调。
+本地测试覆盖独立验题、修补后再验收、章节重试、来源版本、路线与活动结构、步骤协议和操作校验。模型传输测试用本机模拟模型接口，验证请求、故障及重试。T4 的教学提示词在 [teacher-keeper.md](prompts/teacher-keeper.md)。[补充用例](fixtures/teaching-cases.json) 包含 merge、关联复核、考中规则回应、勘误、作废、考后复盘、十二个工具的调用记录和 `operations` 下的操作输出样例，配合 `examples.json` 里的 `goal_flow`、`feedback_case`、`insufficient_basis_case`、`keeper_case`、`records_flow`、`proactive_scan_case`、`visualize_case`、`memory_cases` 联调。
 
 ## T4 教学工具
 
@@ -118,12 +122,16 @@ python -B -m teaching.run execute resume-alt --mock
 
 | 场景 | 开放工具 |
 | --- | --- |
-| Teacher 问答、下一步建议 | `search_study_records`、`read_reference`、`get_learning_state`、`search_learner_statements`、`list_relations`、`get_focus_origin`、`search_public_sources` |
+| Teacher 问答、下一步建议 | `search_study_records`、`read_reference`、`get_learning_state`、`search_learner_statements`、`list_relations`、`get_focus_origin` |
 | Teacher 核查 | `read_reference`、`get_learning_state`、`search_learner_statements` |
+| Teacher 工作台主动扫描 | `get_learning_state`、`list_pending_expressions`、`get_focus_origin` |
 | Teacher 主动挑选待核查内容 | `list_pending_expressions` |
 | Teacher 复核关联 | `list_related_hints`、`read_hint` |
 | Teacher 强制回学建议 | `read_reference`、`get_learning_state`、`list_relations` |
-| Teacher 目标开局、备考、教材补充 | `search_public_sources`、`read_public_source`、`list_source_structure` |
+| Teacher 目标开局、限时规划、教材补充 | `search_public_sources`、`read_public_source`、`list_source_structure` |
+| Teacher 里程碑达成与推进 | `get_learning_state`、`search_study_records`、`read_reference`、`search_public_sources`、`read_public_source` |
+| Teacher 按需图示与动画 | `read_reference`、`get_learning_state` |
+| Teacher 目标入口出题 | `read_reference`、`list_relations`、`get_learning_state` |
 | Teacher 编排前的目标确认 | `list_source_structure`、`read_reference` |
 | Keeper 找关联 | `search_study_records`、`read_reference`、`search_learner_statements`、`list_relations`、`get_learning_state` |
 | Keeper 重复误解、跨分支冲突、影响面追溯 | `search_learner_statements`、`list_relations`、`read_reference` |
@@ -131,7 +139,7 @@ python -B -m teaching.run execute resume-alt --mock
 | 整理与合并 | `read_reference`、`list_relations`、`get_learning_state` |
 | 考中规则问答和后台验题 | 使用各自的任务快照，禁用全部教学检索工具 |
 
-`06-agent-tools.md` 的场景表现在给 keeper 的关联、重复误解、跨分支冲突和影响面追溯都列了 `read_reference`，本实现的开放范围与之一致。
+`06-agent-tools.md` 的场景表现在给 keeper 的关联、重复误解、跨分支冲突和影响面追溯都列了 `read_reference`，本实现的开放范围与之一致。支线是否另开学习树按学习目标是否长成独立大纲判断，普通问答不再为判定有没有教材而联网搜索，`search_public_sources` 只留给目标开局、限时规划、里程碑推进和教材补充。
 
 以下命令输出模型配置和 A10 的本地复跑记录。
 

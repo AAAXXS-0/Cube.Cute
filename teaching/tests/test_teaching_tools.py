@@ -24,8 +24,7 @@ class TeachingTools(unittest.TestCase):
         self.assertEqual(len(TOOLS), 12)
         ask = [tool["name"] for tool in teaching_config("teacher", "ask")["tools"]]
         self.assertEqual(ask, ["search_study_records", "read_reference", "get_learning_state",
-                               "search_learner_statements", "list_relations", "get_focus_origin",
-                               "search_public_sources"])
+                               "search_learner_statements", "list_relations", "get_focus_origin"])
         self.assertEqual(teaching_config("teacher", "suggest_next")["tools"], teaching_config("teacher", "ask")["tools"])
         check = [tool["name"] for tool in teaching_config("teacher", "check")["tools"]]
         self.assertEqual(check, ["read_reference", "get_learning_state", "search_learner_statements"])
@@ -62,6 +61,20 @@ class TeachingTools(unittest.TestCase):
         self.assertEqual(teaching_config("teacher", "textbook_supplement")["tools"], public)
         self.assertEqual(teaching_config("teacher", "exam_rules")["tools"], [])
         self.assertEqual(teaching_config("teacher", "exam_check")["tools"], [])
+        scan = [tool["name"] for tool in teaching_config("teacher", "workspace_scan")["tools"]]
+        self.assertEqual(scan, ["get_learning_state", "list_pending_expressions", "get_focus_origin"])
+        milestone = [tool["name"] for tool in teaching_config("teacher", "milestone_next")["tools"]]
+        self.assertEqual(milestone, ["get_learning_state", "search_study_records", "read_reference",
+                                     "search_public_sources", "read_public_source"])
+        self.assertEqual([tool["name"] for tool in teaching_config("teacher", "visualize")["tools"]],
+                         ["read_reference", "get_learning_state"])
+        self.assertEqual([tool["name"] for tool in teaching_config("teacher", "generate_exam")["tools"]],
+                         ["read_reference", "list_relations", "get_learning_state"])
+        for operation, marker in (("workspace_scan", "decision"), ("milestone_next", "next_milestone"),
+                                  ("visualize", "fallback_md"), ("generate_exam", "exam_items")):
+            prompt = teaching_config("teacher", operation)["system_prompt"]
+            self.assertIn(f"操作为 {operation}", prompt)
+            self.assertIn(marker, prompt)
 
     def test_unknown_operation_is_a_contract_error(self):
         with self.assertRaises(ValueError) as raised:

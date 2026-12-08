@@ -132,6 +132,11 @@ def branch_fallback_case(baseline, condition):
         "reply_md": "我们沿原问题继续。先区分权威地址更新的时间与解析器原先缓存的时间。",
         "used_refs": [data["focus"]["checkpoint"]["record_ref"]],
         "next_step_md": "以解析器取得旧记录的时刻为起点，标出 TTL 决定的到期时间。",
+        "branch_summary": {
+            "resolved_points": [],
+            "open_questions": ["支线没有可用成果，先弄清解析器取得旧记录的时刻。"],
+            "verified_refs": [data["focus"]["checkpoint"]["record_ref"]],
+        },
     }
     return case
 

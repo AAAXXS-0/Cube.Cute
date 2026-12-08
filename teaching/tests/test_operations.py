@@ -27,6 +27,24 @@ def refs_of(output):
     return list(unique.values())
 
 
+def _collect_refs(value, found):
+    if isinstance(value, dict):
+        if {"kind", "id", "revision"} <= value.keys():
+            found[(value["kind"], value["id"], value["revision"], dump(value.get("locator", {})))] = value
+        else:
+            for item in value.values():
+                _collect_refs(item, found)
+    elif isinstance(value, list):
+        for item in value:
+            _collect_refs(item, found)
+    return found
+
+
+def refs_in(value):
+    """Every reference object anywhere in an operation output, as the range the application registered."""
+    return list(_collect_refs(value, {}).values())
+
+
 class Operations(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -56,6 +74,26 @@ class Operations(unittest.TestCase):
             with self.subTest(case=key):
                 output = self.examples[key]["teacher_output"]
                 verdict = validate_operation("teacher", "check", {"allowed_refs": refs_of(output)}, output)
+                self.assertEqual(verdict, {"outcome": "ok", "issues": []})
+
+    def test_shared_operation_cases_match_the_contract(self):
+        """The shared samples the designer published must pass the teaching validators unchanged."""
+        shared = [self.examples["goal_flow"][key]
+                  for key in ("milestone_next", "limited_goal_7d", "limited_goal_3d", "generate_exam")]
+        shared.append(self.examples["proactive_scan_case"]["gate_passed_scan"])
+        shared.append(self.examples["visualize_case"]["teacher_output"])
+        shared.extend(self.examples["memory_cases"].values())
+        for case in shared:
+            with self.subTest(operation=f"{case['role']}/{case['operation']}"):
+                request = {"allowed_refs": refs_in(case["output"]), **(case.get("input") or {})}
+                self.assertEqual(validate_operation(case["role"], case["operation"], request, case["output"]),
+                                 {"outcome": "ok", "issues": []})
+
+    def test_shared_reply_cases_match_the_contract(self):
+        for output in (self.examples["feedback_case"]["fuzzy_clarification_case"]["teacher_output"],
+                       self.examples["feedback_case"]["partial_recheck_output"]):
+            with self.subTest(case=output["reply_md"][:16]):
+                verdict = validate_operation("teacher", "check", {"allowed_refs": refs_in(output)}, output)
                 self.assertEqual(verdict, {"outcome": "ok", "issues": []})
 
     def test_insufficient_basis_never_becomes_a_correction(self):

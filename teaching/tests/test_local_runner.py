@@ -30,6 +30,9 @@ def plan_replies(sample):
     answers = {"answers": [
         {"node_id": node["temp_id"], "activity_id": activity["id"], "solution_md": activity["solution_md"]}
         for node in draft["nodes"] for activity in node["activities"]
+    ], "exam_answers": [
+        {"exam_node_id": exam["temp_id"], "item_id": item["id"], "solution_md": item["solution_md"]}
+        for exam in draft.get("exam_nodes") or [] for item in exam["exam_items"]
     ], "issues": []}
     return draft, answers, review
 
@@ -231,7 +234,7 @@ class Protocol(unittest.TestCase):
             self.assertTrue(config["system_prompt"].startswith("本次角色为 teacher，操作为 ask。"))
             self.assertEqual([tool["name"] for tool in config["tools"]], [
                 "search_study_records", "read_reference", "get_learning_state", "search_learner_statements",
-                "list_relations", "get_focus_origin", "search_public_sources",
+                "list_relations", "get_focus_origin",
             ])
             for body, status in ((b"{", 400), ({"role": "teacher", "operation": "nope"}, 422)):
                 with self.assertRaises(HTTPError) as failure:

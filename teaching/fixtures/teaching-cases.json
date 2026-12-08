@@ -92,6 +92,7 @@
           "response": {"data": {"expressions": [{
             "record_ref": {"kind": "record", "id": "rec_ttl_expression", "revision": 2},
             "record_kind": "explanation",
+            "trigger_action": "finish_expression",
             "excerpt_md": "TTL 从解析器取得旧记录的时刻算。",
             "saved_at": "2026-11-22T02:01:00Z", "feedback_count": 1
           }]}}
@@ -110,6 +111,7 @@
             "focus": {"graph_id": "g_network", "node_id": "node_a", "revision": 3},
             "origin": {
               "node_ref": {"kind": "node", "id": "node_a", "revision": 1},
+              "depth": 1,
               "question_md": "权威地址已更新，为什么同一个递归解析器还可能回旧地址？",
               "checkpoint": {"section_id": "example_update"},
               "reason_md": "用户想对照 B 的 TTL 例子。",
@@ -252,15 +254,14 @@
       },
       "expected": {"outcome": "ok"}
     },
-    "pick_expression_none": {
+    "pick_expression_without_ref": {
       "role": "teacher",
       "operation": "pick_expression",
       "request": {},
       "output": {
-        "record_ref": null,
         "reason_md": "本次给出的已保存表达都已核查过，没有适合再核查的内容。"
       },
-      "expected": {"outcome": "ok"}
+      "expected": {"outcome": "failed", "code": "INVALID_OBJECT"}
     },
     "review_related_retract": {
       "role": "teacher",
@@ -409,6 +410,7 @@
           {
             "record_ref": {"kind": "record", "id": "rec_s_alt", "revision": 1},
             "node_ref": {"kind": "node", "id": "node_s", "revision": 1},
+            "branch_origin_ref": null,
             "excerpt_md": "这次查询发生在 10:03:00，原记录已于 10:02:00 到期。",
             "applicable_condition_md": "查询发生在原记录到期之后。"
           }
@@ -449,6 +451,240 @@
       },
       "expected": {"outcome": "ok"}
     },
+    "check_partial_recheck": {
+      "role": "teacher",
+      "operation": "check",
+      "request": {"allowed_refs": [
+        {"kind": "record", "id": "rec_ttl_expression", "revision": 2},
+        {"kind": "record", "id": "fb_ttl_origin_1", "revision": 1},
+        {"kind": "source", "id": "src_mini_book", "revision": 1, "locator": {"section": "缓存与 TTL"}}
+      ]},
+      "output": {
+        "reply_md": "起算时刻已经改对了，第一条错误标为已修正；第二条关于缓存刷新的理解仍需调整。",
+        "used_refs": [{"kind": "record", "id": "rec_ttl_expression", "revision": 2}],
+        "resolves_feedback_refs": [{"kind": "record", "id": "fb_ttl_origin_1", "revision": 1}],
+        "feedback": [{
+          "target_record_ref": {"kind": "record", "id": "rec_ttl_expression", "revision": 2},
+          "category": "misunderstanding",
+          "severity": "medium",
+          "anchor_quote": "权威地址一更新，解析器应该马上就会刷新拿到新地址",
+          "hint_md": "解析器不会实时感知权威服务器变更，到期前仍可能直接返回本地旧缓存。",
+          "refs": [{"kind": "source", "id": "src_mini_book", "revision": 1, "locator": {"section": "缓存与 TTL"}}]
+        }],
+        "evidence": [],
+        "suggestions": []
+      },
+      "expected": {"outcome": "ok"}
+    },
+
+    "check_fuzzy_clarification": {
+      "role": "teacher",
+      "operation": "check",
+      "request": {"allowed_refs": [
+        {"kind": "source", "id": "src_mini_book", "revision": 1, "locator": {"section": "缓存与 TTL"}}
+      ]},
+      "output": {
+        "reply_md": "直觉很贴近。你更接近下面哪一句？选一条我们再核对。",
+        "used_refs": [{"kind": "source", "id": "src_mini_book", "revision": 1, "locator": {"section": "缓存与 TTL"}}],
+        "clarification_options": [
+          {"id": "opt_1", "label_md": "从解析器拿到记录开始倒计时，到期前仍可直接回旧缓存。"},
+          {"id": "opt_2", "label_md": "从权威服务器改数据开始倒计时，倒计时内旧地址有效。"}
+        ],
+        "feedback": [],
+        "evidence": [],
+        "suggestions": []
+      },
+      "expected": {"outcome": "ok"}
+    },
+
+    "check_fuzzy_clarification_needs_two": {
+      "role": "teacher",
+      "operation": "check",
+      "request": {},
+      "output": {
+        "reply_md": "你更接近哪一句？",
+        "used_refs": [],
+        "clarification_options": [{"id": "opt_1", "label_md": "从解析器拿到记录开始倒计时。"}],
+        "feedback": [],
+        "evidence": [],
+        "suggestions": []
+      },
+      "expected": {"outcome": "failed", "code": "INVALID_CLARIFICATION_COUNT"}
+    },
+
+    "workspace_scan": {
+      "role": "teacher",
+      "operation": "workspace_scan",
+      "request": {},
+      "output": {
+        "decision": "invite_practice",
+        "target_record_ref": {"kind": "record", "id": "rec_ttl_independent", "revision": 1},
+        "reason_md": "用户已在笔记中区分了权威更新与缓存到期时间，适合邀请做过关题验证独立应用。",
+        "prompt_md": "你已经把缓存到期和权威更新分得很清了，要不要顺手试一道 1 分钟过关题？"
+      },
+      "expected": {"outcome": "ok"}
+    },
+
+    "milestone_next": {
+      "role": "teacher",
+      "operation": "milestone_next",
+      "request": {"allowed_refs": [
+        {"kind": "record", "id": "rec_goal_dns", "revision": 1},
+        {"kind": "record", "id": "rec_goal_ttl", "revision": 1},
+        {"kind": "source", "id": "src_rfc9110", "revision": 1, "locator": {"section": "§3.4 Messages"}}
+      ]},
+      "output": {
+        "achieved_suggestion": {
+          "milestone_id": "mil_access_1",
+          "reason_md": "用户已独立解释递归与权威职责并完成 TTL 到期计算，建议确认第一个里程碑达成。",
+          "evidence_refs": [
+            {"kind": "record", "id": "rec_goal_dns", "revision": 1},
+            {"kind": "record", "id": "rec_goal_ttl", "revision": 1}
+          ]
+        },
+        "next_milestone": {"outcome": "能对照一份含 DNS 与 HTTP 状态码的访问日志，判断请求失败出在域名解析还是服务端响应。"},
+        "candidates": [{
+          "id": "cand_http_status_err",
+          "title": "区分 DNS 失败与 HTTP 4xx/5xx",
+          "reason_md": "沿用已学过的查询与 HTTP 消息概念，把排错落到真实访问日志上。",
+          "source_refs": [{"kind": "source", "id": "src_rfc9110", "revision": 1, "locator": {"section": "§3.4 Messages"}}],
+          "recommended": true
+        }],
+        "source_catalog": []
+      },
+      "expected": {"outcome": "ok"}
+    },
+
+    "visualize": {
+      "role": "teacher",
+      "operation": "visualize",
+      "request": {"allowed_refs": [
+        {"kind": "source", "id": "src_mini_book", "revision": 1, "locator": {"section": "缓存与 TTL"}}
+      ]},
+      "output": {
+        "format": "mermaid",
+        "title": "权威更新与递归缓存 TTL 时间线",
+        "content": "sequenceDiagram\n  participant C as 客户端\n  participant R as 递归解析器\n  R-->>C: 返回未到期旧缓存",
+        "caption_md": "10:01:00 落在缓存有效期内，因此解析器不必回源。",
+        "fallback_md": "时间线：10:00:00 缓存建立 → 10:01:00 命中旧缓存 → 10:02:00 到期。",
+        "used_refs": [{"kind": "source", "id": "src_mini_book", "revision": 1, "locator": {"section": "缓存与 TTL"}}]
+      },
+      "expected": {"outcome": "ok"}
+    },
+
+    "visualize_sandbox_external": {
+      "role": "teacher",
+      "operation": "visualize",
+      "request": {"allowed_refs": [
+        {"kind": "source", "id": "src_mini_book", "revision": 1, "locator": {"section": "缓存与 TTL"}}
+      ]},
+      "output": {
+        "format": "html_sandbox",
+        "title": "缓存到期交互演示",
+        "content": "<svg><image href=\"https://cdn.example.com/ttl.png\"/></svg>",
+        "caption_md": "拖动时间轴看缓存是否到期。",
+        "fallback_md": "时间线：10:00:00 缓存建立 → 10:02:00 到期。",
+        "used_refs": [{"kind": "source", "id": "src_mini_book", "revision": 1, "locator": {"section": "缓存与 TTL"}}]
+      },
+      "expected": {"outcome": "failed", "code": "EXTERNAL_RESOURCE_IN_SANDBOX"}
+    },
+
+    "generate_exam": {
+      "role": "teacher",
+      "operation": "generate_exam",
+      "request": {"allowed_refs": [
+        {"kind": "source", "id": "src_rfc1035", "revision": 1, "locator": {"section": "§2.1 Overview"}}
+      ]},
+      "output": {
+        "title": "DNS 与缓存综合自测",
+        "duration_seconds": 600,
+        "allowed_materials": [],
+        "rules_md": "闭卷，限时 10 分钟。开闭卷与时长按客观考查目标定死，不提供考前协商。",
+        "objectives": [
+          {"id": "obj_roles", "text": "能用一条地址查询说明递归解析器与权威服务器各自提供什么。"},
+          {"id": "obj_ttl_time", "text": "能根据取得时间和 TTL 算出示例缓存的到期时刻。"}
+        ],
+        "exam_items": [{
+          "id": "item_goal_01",
+          "prompt_md": "14:00:00 解析器取得 TTL=180 秒的记录，何时到期？",
+          "objective_ids": ["obj_roles", "obj_ttl_time"],
+          "source_refs": [{"kind": "source", "id": "src_rfc1035", "revision": 1, "locator": {"section": "§2.1 Overview"}}],
+          "solution_md": "14:03:00 到期。"
+        }]
+      },
+      "expected": {"outcome": "ok"}
+    },
+
+    "limited_7d": {
+      "role": "teacher",
+      "operation": "limited",
+      "request": {"days_available": 10, "allowed_refs": [
+        {"kind": "source", "id": "src_rfc1035", "revision": 1, "locator": {"section": "§2.1 Overview"}}
+      ]},
+      "output": {
+        "milestone": {"outcome": "10 天内能读懂网页访问日志中的 DNS 查询、TTL 缓存与 HTTP 响应状态。"},
+        "candidates": [{
+          "id": "cand_lim_dns",
+          "title": "DNS 角色速通",
+          "recommended": true,
+          "source_refs": [{"kind": "source", "id": "src_rfc1035", "revision": 1, "locator": {"section": "§2.1 Overview"}}]
+        }],
+        "source_catalog": []
+      },
+      "expected": {"outcome": "ok"}
+    },
+
+    "limited_3d": {
+      "role": "teacher",
+      "operation": "limited",
+      "request": {"days_available": 3, "allowed_refs": [
+        {"kind": "source", "id": "src_video_ttl", "revision": 1, "locator": {"section": "第 3 讲 缓存到期怎么算"}}
+      ]},
+      "output": {
+        "kind": "study_checklist",
+        "graph_id": "g_web_goal",
+        "items": [{
+          "title": "先看第 3 讲：缓存到期怎么算（7 分钟）",
+          "reason_md": "不足一周不建正式长路线，先拿下最易考的 TTL 到期计算。",
+          "source_refs": [{"kind": "source", "id": "src_video_ttl", "revision": 1, "locator": {"section": "第 3 讲 缓存到期怎么算"}}]
+        }],
+        "note_md": "可用时间少于 7 天，先按清单学重点并随时回来提问。"
+      },
+      "expected": {"outcome": "ok"}
+    },
+
+    "limited_missing_days": {
+      "role": "teacher",
+      "operation": "limited",
+      "request": {},
+      "output": {"milestone": {"outcome": "十天内读懂访问日志。"}, "candidates": [], "source_catalog": []},
+      "expected": {"outcome": "failed", "code": "MISSING_DAYS_AVAILABLE"}
+    },
+
+    "normalize_records_wikilink_body": {
+      "role": "keeper",
+      "operation": "normalize_records",
+      "request": {
+        "allowed_refs": [{"kind": "source", "id": "src_notes_pdf", "revision": 1, "locator": {"page": 3}}],
+        "existing_knowledge_points": []
+      },
+      "output": {
+        "records": [{
+          "title": "到期时刻",
+          "body_md": "## 到期时刻\n\n到期时刻等于取得时刻加上当时的 [[TTL 的单位为秒。|TTL]]。",
+          "source_refs": [{"kind": "source", "id": "src_notes_pdf", "revision": 1, "locator": {"page": 3}}],
+          "knowledge_point_ids": ["kp_ttl_expiry_notes"]
+        }],
+        "knowledge_points": [{
+          "id": "kp_ttl_expiry_notes",
+          "title": "按取得时刻计算到期。",
+          "source_refs": [{"kind": "source", "id": "src_notes_pdf", "revision": 1, "locator": {"page": 3}}]
+        }],
+        "relations": [],
+        "issues": []
+      },
+      "expected": {"outcome": "failed", "code": "WIKILINK_IN_BODY"}
+    },
     "normalize_records": {
       "role": "keeper",
       "operation": "normalize_records",
@@ -464,7 +700,7 @@
         "records": [{
           "title": "缓存到期时刻的两种写法",
           "kind": "imported",
-          "body_md": "## 到期时刻\n\n到期时刻等于取得时刻加上当时的 [[TTL 的单位为秒。|TTL]]。\n\n> [!warning] 存疑：原 PDF 第 3 页表格",
+          "body_md": "## 到期时刻\n\n到期时刻等于取得时刻加上当时的 TTL（单位为秒）。\n\n> [!warning] 存疑：原 PDF 第 3 页表格",
           "source_refs": [
             {"kind": "source", "id": "src_notes_pdf", "revision": 1, "locator": {"page": 3}},
             {"kind": "source", "id": "src_notes_docx", "revision": 1, "locator": {"section": "缓存与 TTL"}}
