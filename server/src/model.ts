@@ -44,13 +44,25 @@ export interface StudyNode extends Versioned {
   kind: string;
   title: string;
   objectives: { id: string; text: string }[];
+  knowledge_points?: KnowledgePoint[];
   reading: unknown;
-  activities: { id: string; objective_ids?: string[]; prompt_md?: string }[];
+  activities: { id: string; objective_ids?: string[]; prompt_md?: string; source_refs?: Ref[] }[];
   source_refs: Ref[];
   origin_node_ref?: Ref;
   origin_refs?: Ref[];
   origin_checkpoint?: Checkpoint;
   origin_question_ref?: Ref;
+  parent_branch_id?: string;
+  branch_depth?: number;
+  mainline_node_ref?: Ref;
+  mainline_question_ref?: Ref;
+}
+
+export interface KnowledgePoint {
+  id: string;
+  title: string;
+  source_refs: Ref[];
+  aliases?: string[];
 }
 
 export interface StudyRoute extends Versioned {
@@ -72,20 +84,29 @@ export interface RouteEdge {
 
 export interface StudyRecord extends Versioned {
   graph_id: string;
-  node_id: string;
+  node_id: string | null;
   kind: string;
+  visibility?: "public" | "internal";
   body_md: string;
   refs: Ref[];
   created_at: string;
   state?: "draft";
   independence?: Independence;
+  knowledge_point_ids?: string[];
+  visual?: {
+    format: "mermaid" | "svg" | "html_sandbox";
+    title: string;
+    content: string;
+    caption_md: string;
+    fallback_md: string;
+  };
 }
 
 export type Independence = "unaided" | "with_reference" | "with_hint";
 
 export interface FeedbackDraft {
   target_record_ref: Ref;
-  category: "supplement" | "misunderstanding" | "error";
+  category: "supplement" | "misunderstanding" | "error" | "insufficient_basis";
   severity: "low" | "medium" | "high";
   anchor_quote?: string;
   hint_md: string;
@@ -117,6 +138,8 @@ export interface Source extends Versioned {
   url?: string;
   title?: string;
   media_type?: string;
+  source_kind?: "file" | "url" | "raw_text" | "chat_log";
+  accessed_at?: string;
 }
 
 export interface StudyGraph {
@@ -153,6 +176,9 @@ export interface TextbookRequest {
     existing_nodes: ExistingPlanNode[];
     base_route_ref?: Ref;
     source_catalog: Source[];
+    intake_answers?: { question_id?: string; option_id?: string; answer_md?: string }[];
+    visual_preference?: LearnerPreferences["visual_preference"];
+    visual_style?: string;
   };
 }
 
@@ -165,6 +191,9 @@ export interface TextbookJobInput {
   assessment_md?: string;
   days_available?: number;
   base_route_ref?: Ref;
+  intake_answers?: { question_id?: string; option_id?: string; answer_md?: string }[];
+  visual_preference?: LearnerPreferences["visual_preference"];
+  visual_style?: string;
   basis?: { routes: StudyRoute[]; nodes: StudyNode[] };
   prepared?: TextbookRequest;
   preparation_issues?: TextbookIssue[];
@@ -200,6 +229,11 @@ export interface ResumeResult {
   reply_md: string;
   used_refs: Ref[];
   next_step_md: string;
+  branch_summary: {
+    resolved_points: string[];
+    open_questions: string[];
+    verified_refs: Ref[];
+  };
 }
 
 export interface WorkflowIssue {
@@ -211,7 +245,22 @@ export type ResumeResponse =
   | { outcome: "ok"; result: ResumeResult }
   | { outcome: "needs_source" | "failed"; issues: WorkflowIssue[] };
 
-export type JobKind = "teacher_message" | "resume_branch" | "textbook_plan" | "goal_prepare" | "manual_merge" | "keeper_related";
+export type JobKind =
+  | "teacher_message"
+  | "resume_branch"
+  | "textbook_plan"
+  | "goal_prepare"
+  | "manual_merge"
+  | "keeper_related"
+  | "workspace_scan"
+  | "plan_intake"
+  | "normalize_records"
+  | "milestone_next"
+  | "generate_exam"
+  | "exam_check"
+  | "exam_review"
+  | "keeper_memory"
+  | "goal_limited";
 
 export interface TeacherInput {
   focus: Focus;
@@ -246,8 +295,9 @@ export interface MergeJobInput {
 export interface RelatedDraft {
   target_node_ref: Ref;
   source_ref: Ref;
-  relation_kind: "prerequisite" | "analogy" | "related";
+  relation_kind: "prerequisite" | "shared_concept" | "analogy" | "related";
   reason_md: string;
+  knowledge_point_id?: string;
 }
 
 export interface RelatedSuggestion extends RelatedDraft {
@@ -258,6 +308,7 @@ export interface RelatedSuggestion extends RelatedDraft {
 }
 
 export interface KeeperInput {
+  focus: Focus;
   target_node_ref: Ref;
   target_node: StudyNode;
   question: StudyRecord;
@@ -265,7 +316,40 @@ export interface KeeperInput {
   teacher_job_id: string;
 }
 
-export type JobInput = ResumeRequest | TeacherInput | TextbookJobInput | GoalJobInput | MergeJobInput | KeeperInput;
+export interface LearnerPreferences {
+  proactive_level: "quiet" | "balanced" | "active";
+  visual_preference: "none" | "diagrams" | "interactive";
+  visual_style?: string;
+}
+
+export interface OperationRequest {
+  role: "teacher" | "keeper";
+  operation: string;
+  request: object;
+  allowed_refs: Ref[];
+  node_id?: string;
+  source_refs?: Ref[];
+}
+
+export interface OperationJobInput extends OperationRequest {
+  job_id?: string;
+  focus?: Focus;
+  focus_node?: StudyNode;
+  target?: StudyRecord;
+  exam_attempt_id?: string;
+  exam_item_id?: string;
+  exam_item_revision?: number;
+  exam_report_id?: string;
+}
+
+export type JobInput =
+  | ResumeRequest
+  | TeacherInput
+  | TextbookJobInput
+  | GoalJobInput
+  | MergeJobInput
+  | KeeperInput
+  | OperationJobInput;
 
 export class ApiError extends Error {
   readonly status: number;

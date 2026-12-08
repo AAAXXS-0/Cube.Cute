@@ -16,11 +16,13 @@
     "test:b2": "node --env-file-if-exists=.env --test test/b2.test.ts",
     "test:goal": "node --env-file-if-exists=.env --test test/goal.test.ts",
     "test:feedback": "node --env-file-if-exists=.env --test test/feedback.test.ts",
-    "test:exams": "node --env-file-if-exists=.env --test test/exams.test.ts"
+    "test:exams": "node --env-file-if-exists=.env --test test/exams.test.ts",
+    "test:unit": "node --test test/contract-pure.test.ts"
   },
   "dependencies": {
     "@fastify/multipart": "^9.4.0",
     "fastify": "^5.12.8",
+    "fflate": "^0.8.2",
     "pdfjs-dist": "^6.5.438",
     "pg": "^8.23.1",
     "zod": "^4.6.7"

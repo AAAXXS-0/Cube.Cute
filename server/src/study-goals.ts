@@ -4,7 +4,8 @@ import { checkRefs, putVersion } from "./db.ts";
 import type { GoalPlan } from "./goal-provider.ts";
 import { extractMaterial, sourceFile } from "./materials.ts";
 import { ApiError, canonicalJson, versionRef } from "./model.ts";
-import type { GoalJobInput, GoalRequest, Ref, StudyNode } from "./model.ts";
+import type { GoalJobInput, GoalRequest, Ref, StudyNode, StudyRecord } from "./model.ts";
+import { enqueueOperation } from "./operations.ts";
 import type { RouteDecision } from "./route-proposals.ts";
 import { loadGraph } from "./textbook.ts";
 import type { Publication } from "./textbook.ts";
@@ -223,5 +224,56 @@ export async function updateMilestone(
     status: patch.status ?? current.status, evidence_refs: unique,
   };
   await saveMilestone(client, learner, milestone);
-  return { milestone };
+  return { milestone, became_achieved: current.status !== "achieved" && milestone.status === "achieved" };
+}
+
+export async function enqueueMilestoneNext(
+  client: PoolClient,
+  learner: string,
+  milestone: Milestone,
+): Promise<string> {
+  const graph = await loadGraph(client, learner, milestone.graph_id, true);
+  const { rows: adopted } = await client.query<{ document: Candidate }>(
+    "SELECT document FROM goal_candidates WHERE learner_id = $1 AND graph_id = $2 AND document->>'status' = 'adopted'",
+    [learner, graph.id],
+  );
+  const { rows: records } = await client.query<{ id: string; revision: number; document: StudyRecord }>(
+    `SELECT DISTINCT ON (id) id, revision, document FROM object_revisions
+     WHERE learner_id = $1 AND graph_id = $2 AND kind = 'record'
+       AND document->>'state' IS DISTINCT FROM 'draft'
+       AND document->>'visibility' IS DISTINCT FROM 'internal'
+     ORDER BY id, revision DESC LIMIT 100`,
+    [learner, graph.id],
+  );
+  const { rows: sources } = await client.query<{ id: string; revision: number }>(
+    `SELECT DISTINCT ON (id) id, revision FROM object_revisions
+     WHERE learner_id = $1 AND graph_id = $2 AND kind = 'source' ORDER BY id, revision DESC LIMIT 200`,
+    [learner, graph.id],
+  );
+  const adoptedIds = adopted.flatMap(({ document }) => document.node_id ? [document.node_id] : []);
+  const { rows: adoptedNodes } = await client.query<{ id: string; revision: number }>(
+    `SELECT DISTINCT ON (id) id, revision FROM object_revisions
+     WHERE learner_id = $1 AND graph_id = $2 AND kind = 'node' AND id = ANY($3::text[])
+     ORDER BY id, revision DESC`,
+    [learner, graph.id, adoptedIds],
+  );
+  const nodeRefs = adoptedNodes.map(({ id, revision }) => ({ kind: "node" as const, id, revision }));
+  const recordRefs = records.map(({ id, revision }) => ({ kind: "record" as const, id, revision }));
+  const sourceRefs = sources.map(({ id, revision }) => ({ kind: "source" as const, id, revision }));
+  const allowed = [...new Map([...milestone.evidence_refs, ...nodeRefs, ...recordRefs, ...sourceRefs]
+    .map((ref) => [canonicalJson(ref), ref])).values()];
+  return await enqueueOperation(client, learner, graph.id, null, {
+    role: "teacher",
+    operation: "milestone_next",
+    allowed_refs: allowed,
+    request: {
+      goal: graph.goal,
+      current_milestone: milestone,
+      adopted_nodes: nodeRefs,
+      completed_records: records.map(({ id, revision, document }) => ({
+        record_ref: { kind: "record", id, revision }, kind: document.kind, excerpt_md: document.body_md.slice(0, 1_000),
+      })),
+      source_catalog: sourceRefs,
+    },
+  });
 }

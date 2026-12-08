@@ -18,6 +18,7 @@ export async function reviewContext(client: PoolClient, learner: string, target:
   reference_materials: NonNullable<TeacherInput["reference_materials"]>;
 }> {
   if (!isExpression(target)) throw new ApiError(422, "INVALID_INPUT", "核查目标必须是已保存的学习表达");
+  if (!target.node_id) throw new ApiError(422, "INVALID_INPUT", "图级记录不能作为核查目标");
   const node = await requireNode(client, learner, target.node_id);
   const { rows } = await client.query<{ document: FeedbackRecord }>(
     `SELECT object.document FROM learning_feedback item

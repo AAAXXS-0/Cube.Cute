@@ -49,7 +49,9 @@ API 默认监听 `http://127.0.0.1:3000/api/v1`。本轮使用服务端配置的
 
 将上面的对象作为 `scope`。仅凭收到的原件可以识别空小节和无文字层的 PDF 页，已从文件消失的标题需要预期范围才能查出。编排缺件时任务返回 `needs_source` 及具体小节。重新上传完整原件后，向 `POST /jobs/:id/retry` 提交新的 `source_refs`，后端保留原范围并创建新任务。普通网络重试沿用原请求键和原输入。
 
-文件支持带文字层的 PDF、UTF-8 Markdown 和纯文本，单文件上限为 12 MiB。PDF 空页或无法提取文字的页会给出待补件状态。
+文件支持带文字层的 PDF、Word（DOCX）、EPUB、UTF-8 Markdown 和纯文本，单文件上限为 12 MiB。PDF 空页或无法提取文字的页会给出待补件状态；DOCX 和 EPUB 会按正文结构保存小节定位。
+
+同一接口也接受 JSON 资料：`kind: "url"` 会抓取网页并记录访问时间，`kind: "raw_text"` 保存直接粘贴的正文，`kind: "chat_log"` 保存对话记录。`purpose` 可取 `textbook`、`assessment`、`supplement` 或 `records`；multipart 文件默认 `textbook`，JSON 来源默认 `supplement`。`supplement` 和 `records` 会自动排入资料整理任务，生成导入记录、知识点、关系和待人工处理的问题；相同图内相同内容哈希会复用已有来源版本。整理结果可从 `GET /graphs/:id/normalization/issues` 回查。
 
 ## 原图补教材与修订
 
@@ -66,7 +68,9 @@ API 默认监听 `http://127.0.0.1:3000/api/v1`。本轮使用服务端配置的
 3. 用 `POST /suggestions/:id/decisions` 采纳或忽略候选。采纳才会创建学习节点，可以先采纳后续候选。进入节点后保存笔记，或通过 `PATCH /milestones/:id` 带 `base_revision` 更新阶段目标和已保存产出引用。
 4. 调用 `POST /graphs/:id/merges` 并提供精确版本的 `record_refs`，从 `target_node_id` 和 `new_title` 选择一种去向。任务完成后可用 `summary_ref` 回查摘录式汇总，或用 `node_ref` 浏览整理节点。当前焦点由用户另行切换。
 5. 在同一图上传短教材并提交 `add_textbook`。预览中会显示可复用的旧节点和新增学习要求，确认后补入正式教材路线。
-6. 在新路线发出与旧记录相关的问题。普通问答会从当前图查找相关的已保存学习记录，冻结命中的版本，再把值得引用的记录交给 Teacher。使用 `GET /exports/markdown?graph_id=...` 可下载 UTF-8 笔记和整理摘录，附 `node_id` 时只导出那个节点。
+6. 在新路线发出与旧记录相关的问题。普通问答会从当前图查找相关的已保存学习记录，冻结命中的版本，再把值得引用的记录交给 Teacher。使用 `GET /exports/markdown?graph_id=...` 可下载 `application/zip` 的 Obsidian vault；附 `node_id` 时只导出那个节点。
+
+导出压缩包内含 `MOC.md`、节点、知识点、记录、路线和附件目录。文件名和 wikilink 由稳定 ID 动态生成，关系写入 YAML front matter；未采纳候选只在 MOC 中保留未解析链接，不生成候选 `.md`，草稿、内部记录和未解锁试题不会导出。公开来源没有原件时，会导出带 URL、访问时间和已登记小节摘录的 Markdown 附件。
 
 本地目标联调使用仓库中的网络学习样例或用户上传的原件。缺少可匹配的资料时，任务会返回 `needs_source`，可上传后带新版本重试。也可配置 `GOAL_PROVIDER_URL` 和可选的 `GOAL_PROVIDER_AUTH_VALUE` 接专用 Teacher 服务。该服务接收 `request_id`、`goal` 和可引用的 `materials` 摘录，返回 `milestone, candidates, source_catalog`。新公开出处应由该服务核验并提供 HTTPS 地址、查阅时间、小节和原文摘录。后端核对候选使用的来源及版本在输入或返回的来源目录内，再以应用 ID 入库。
 
@@ -106,7 +110,7 @@ API 默认监听 `http://127.0.0.1:3000/api/v1`。本轮使用服务端配置的
 | 报告题面问题 | `POST /attempts/:id/reports` 带 `item_id`、`concern_md`，留存报告和当时题面版本。 |
 | 交卷 | `POST /attempts/:id/submit` 带 `confirmed: true`，或由后台时钟到点结束。场次保留最终作答和题面，考后可在场次详情查看参考解析。 |
 
-场次结束时焦点仍在自测节点，锁已解除。后台时钟无需网页在线，服务重启后也能从数据库补齐过期场次。下面的回归覆盖闭卷和整份资料授权的开卷设置。开考前规则协商、后台勘误或作废，以及交卷后逐题对话仍待接入。
+场次结束时焦点仍在自测节点，锁已解除。后台时钟无需网页在线，服务重启后也能从数据库补齐过期场次。开考时每道题都会进入后台核查队列；用户报告题面问题会提高该题优先级并重新核查，核查结果可保留、勘误或作废当前题面版本。交卷后可用 `POST /attempts/:id/reviews` 发起复盘对话。目标学习图还可用 `POST /graphs/:id/exams` 按节点或目标异步生成新自测。
 
 ## 教学工作流
 
@@ -115,6 +119,10 @@ API 默认监听 `http://127.0.0.1:3000/api/v1`。本轮使用服务端配置的
 教学负责人提供已发布的 `resume_branch` 部署后，可设置 `WORKFLOW_MODE=agentarts`、`AGENTARTS_RESUME_URL` 和 `AGENTARTS_RESUME_AUTH_VALUE`。默认认证头为 `Authorization`，认证值填部署要求的完整值。请求以 `inputs.payload_json` 传入快照，默认从 JSON 响应的 `result_json` 读取结果。若部署返回嵌套字段，可设置点分隔的 `AGENTARTS_RESUME_RESULT_PATH`。后端以同一个请求 ID 校验结果和出处。 [AgentArts 调用说明](https://support.huaweicloud.com/bestpractice-agentarts/agentarts_06_0022.html)
 
 教材编排可用 `TEXTBOOK_WORKFLOW_MODE` 单独切换。使用 `agentarts` 时设置 `AGENTARTS_TEXTBOOK_URL`、`AGENTARTS_TEXTBOOK_AUTH_VALUE` 与所需的 `AGENTARTS_TEXTBOOK_RESULT_PATH`。本地 mock 对仓库网络短教材使用已知编排样例，对其他原件只生成基于原文的联调节点。两段真实调用仍需已发布部署的调用参数和实际运行记录。
+
+教学执行器默认使用 `TEACHING_EXECUTOR_MODE=mock`，由应用内 mock 完成声明式操作。设置为 `declarations` 后，worker 会在启动时检查 `TEACHING_SERVICE_URL` 的 `/health`，并通过 `/config`、`/steps`、`/validate` 执行教学声明；需要模型生成时必须同时设置 `TEACHING_MODEL_BASE_URL` 和 `TEACHING_MODEL`。模型客户端使用 OpenAI 兼容的 `/chat/completions`，可用 `TEACHING_MODEL_API_KEY`、`TEACHING_MODEL_TIMEOUT_SECONDS` 和 `TEACHING_MODEL_JSON_MODE` 配置认证、超时和 JSON 模式。执行事件、模型调用、工具调用和最终结果会写入任务事件与执行回执，失败任务仍可基于同一输入快照重试。
+
+声明式模式覆盖教材分节分析、支线续学、问答/核查、资料整理、工作区扫描、里程碑推进、限时规划、自测生成与核查、复盘、图示和 Keeper 记忆操作。应用工具只读取本次任务冻结的引用范围；模型输出仍需通过教学服务校验和应用侧引用校验后才能入库。
 
 ## 复跑检查
 
@@ -134,6 +142,7 @@ npm.cmd run --silent verify:demo
 
 ```powershell
 npm.cmd run typecheck
+npm.cmd run test:unit
 npm.cmd run test:b1
 npm.cmd run test:b2
 npm.cmd run test:goal
@@ -141,10 +150,10 @@ npm.cmd run test:feedback
 npm.cmd run test:exams
 ```
 
-测试覆盖 A/B/S 焦点和出处、重复请求、焦点及记录版本冲突、重启后执行已排队任务、两种支线成果、无效工作流输出重试和 worker 中断后接管。临时 schema 在测试退出时移除。
+测试覆盖 A/B/S 焦点和出处、重复请求、焦点及记录版本冲突、重启后执行已排队任务、两种支线成果、无效工作流输出重试和 worker 中断后接管。`test:unit` 不需要数据库，覆盖掌握度、扫描门控、语义检索、资料抽取、操作 mock 和工作流执行器。数据库测试各自创建临时 schema，并在退出时移除。
 
 B2 通过真实 HTTP 和 PostgreSQL 检查原件回查、缺节补件、非法工作流结果、PDF 页码和无文字层状态。回归还覆盖采纳前后的版本与记录、修订并发冲突，以及有无考查资料时分别生成 3 天清单和 7 天路线。
 
-目标入口回归从空图开始，涵盖后台准备、候选采纳与忽略、版本化里程碑、手动整理和原图补教材。回归同时检查相关与无关问答、迟到答复使用旧记录版本，以及整图和单节点的 Markdown 导出。
+目标入口回归从空图开始，涵盖后台准备、候选采纳与忽略、版本化里程碑、手动整理和原图补教材。回归同时检查相关与无关问答、迟到答复使用旧记录版本，以及整图和单节点的 Obsidian ZIP 导出。
 
 反馈回归覆盖 A6、A7 的原文版本、主动重查、修正、独立和有提示练习，以及旧数据库自动核查任务的迁移。A9 回归覆盖后台关联、焦点切换后的归属、重复提示与撤回。

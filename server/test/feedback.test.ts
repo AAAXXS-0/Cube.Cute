@@ -121,7 +121,11 @@ test("versioned feedback and exercise evidence over HTTP and PostgreSQL", { time
     assert.deepEqual(originals.map(({ category }) => category), ["error", "misunderstanding"]);
     assert.ok(originals.every(({ target_record_ref }) => target_record_ref.revision === 3));
     assert.equal((await read(submitted.record_ref)).body_md, sample.submitted.body_md);
-    assert.equal(await work(), false);
+    assert.equal(await work(mockTeacher, { lane: "learning" }), false);
+    // Medium/high corrections trigger two quiet Keeper follow-ups; drain them before the next scenario.
+    assert.equal(await work(mockTeacher, { lane: "keeper" }), true);
+    assert.equal(await work(mockTeacher, { lane: "keeper" }), true);
+    assert.equal(await work(mockTeacher, { lane: "keeper" }), false);
     hint = checked.feedback_refs[0];
 
     await enter("node_a");

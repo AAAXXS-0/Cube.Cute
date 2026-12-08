@@ -33,6 +33,7 @@ export async function createMergeInput(
     }
     seen.add(key);
     const record = await readRef(client, learner, ref) as StudyRecord;
+    if (!record.node_id) throw new ApiError(422, "INVALID_INPUT", "图级记录不能直接整理到学习节点");
     const node = await requireNode(client, learner, record.node_id);
     const location = ref.locator;
     const selected = location?.quote ??

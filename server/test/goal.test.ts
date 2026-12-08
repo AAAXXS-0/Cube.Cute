@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
+import { strFromU8, unzipSync } from "fflate";
 import pg from "pg";
 import { buildApp } from "../src/app.ts";
 import { fixture, miniTextbook } from "../src/fixtures.ts";
@@ -14,6 +15,15 @@ import { mockResume, mockTextbook } from "../src/workflows.ts";
 
 const connectionString = process.env.TEST_DATABASE_URL;
 if (!connectionString) throw new Error("Set TEST_DATABASE_URL to a PostgreSQL test database");
+
+function markdownFiles(archive: Uint8Array): { names: string[]; markdown: string } {
+  const files = unzipSync(archive);
+  const names = Object.keys(files);
+  return {
+    names,
+    markdown: names.filter((name) => name.endsWith(".md")).map((name) => strFromU8(files[name])).join("\n"),
+  };
+}
 
 interface Job {
   id: string;
@@ -220,15 +230,21 @@ test("goal preparation, learner decisions and manual merges over HTTP and Postgr
 
     const download = await fetch(host + "/api/v1/exports/markdown?graph_id=" + graph.id);
     assert.equal(download.status, 200);
-    assert.match(download.headers.get("content-type")!, /text\/markdown.*utf-8/i);
-    const markdown = await download.text();
-    for (const text of ["新学习目标", "这条新版笔记保留了出处", "这是之后的修订", "rfc1035", notes[0].id + " v1"]) {
-      assert.ok(markdown.includes(text), text);
+    assert.match(download.headers.get("content-type")!, /application\/zip/i);
+    assert.match(download.headers.get("content-disposition")!, /cube-cute-vault\.zip/);
+    const exported = markdownFiles(new Uint8Array(await download.arrayBuffer()));
+    assert.ok(exported.names.some((name) => name.endsWith("/MOC.md")));
+    assert.ok(exported.names.some((name) => name.includes(notes[0].id)));
+    assert.ok(!exported.names.some((name) => name.includes("/candidates/")));
+    for (const text of ["新学习目标", "这条新版笔记保留了出处", "这是之后的修订", "rfc1035", notes[0].id, "revision: 1"]) {
+      assert.ok(exported.markdown.includes(text), text);
     }
-    assert.doesNotMatch(markdown, /未提交的私人草稿/);
-    const single = await (await fetch(host + "/api/v1/exports/markdown?graph_id=" + graph.id + "&node_id=" + first.node_id)).text();
-    assert.match(single, /这是之后的修订/);
-    assert.doesNotMatch(single, /这条新版笔记保留了出处/);
+    assert.doesNotMatch(exported.markdown, /未提交的私人草稿/);
+    const singleDownload = await fetch(host + "/api/v1/exports/markdown?graph_id=" + graph.id + "&node_id=" + first.node_id);
+    assert.equal(singleDownload.status, 200);
+    const single = markdownFiles(new Uint8Array(await singleDownload.arrayBuffer()));
+    assert.match(single.markdown, /这是之后的修订/);
+    assert.doesNotMatch(single.markdown, /这条新版笔记保留了出处/);
   });
 
   await t.test("an unsupported goal requests material and retries with the supplied versions", async () => {

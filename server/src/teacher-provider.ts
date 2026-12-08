@@ -13,6 +13,7 @@ export interface TeacherAnswer {
   feedback: FeedbackDraft[];
   evidence: EvidenceDraft[];
   resolved_feedback_refs: Ref[];
+  clarification_options: { id: string; label_md: string }[];
   related_retraction?: { suggestion_id: string; correction_md: string };
 }
 
@@ -115,13 +116,15 @@ const ref = z.strictObject({
 });
 const feedbackItems = z.array(z.object({
   target_record_ref: ref,
-  category: z.enum(["supplement", "misunderstanding", "error"]),
+  category: z.enum(["supplement", "misunderstanding", "error", "insufficient_basis"]),
   severity: z.enum(["low", "medium", "high"]),
   anchor_quote: text.optional(),
   hint_md: text,
   explanation_md: text.optional(),
   refs: z.array(ref).max(30),
 })).max(30);
+const clarificationItems = z.array(z.object({ id: z.string().min(1).max(200), label_md: text }))
+  .min(2).max(3).optional();
 const evidenceItems = z.array(z.object({
   target_node_ref: ref,
   objective_id: z.string().min(1).max(200),
@@ -143,7 +146,8 @@ export function parseTeacherAnswer(input: TeacherInput, raw: unknown): TeacherAn
   const feedback = feedbackItems.safeParse(raw.feedback ?? []);
   const evidence = evidenceItems.safeParse(raw.evidence ?? []);
   const resolutions = z.array(ref).max(30).safeParse(raw.resolved_feedback_refs ?? []);
-  if (!feedback.success || !evidence.success || !resolutions.success) {
+  const clarifications = clarificationItems.safeParse(raw.clarification_options);
+  if (!feedback.success || !evidence.success || !resolutions.success || !clarifications.success) {
     throw new ApiError(502, "WORKFLOW_INVALID", "Teacher 核查或掌握证据的字段不合法");
   }
   const correction = z.object({ suggestion_id: z.string().min(1), correction_md: text }).optional()
@@ -183,6 +187,7 @@ export function parseTeacherAnswer(input: TeacherInput, raw: unknown): TeacherAn
     reply_md: raw.reply_md, used_refs: [...new Map(refs.map((ref) => [referenceKey(ref), ref])).values()],
     feedback: feedback.data as FeedbackDraft[], evidence: evidence.data as EvidenceDraft[],
     resolved_feedback_refs: resolutions.data as Ref[],
+    clarification_options: clarifications.data ?? [],
     related_retraction: correction.data,
   };
 }

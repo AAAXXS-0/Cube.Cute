@@ -13,6 +13,9 @@ export interface PlanInput {
   assessment_md?: string;
   days_available?: number;
   base_route_ref?: Ref;
+  intake_answers?: TextbookJobInput["intake_answers"];
+  visual_preference?: TextbookJobInput["visual_preference"];
+  visual_style?: TextbookJobInput["visual_style"];
 }
 
 export async function loadGraph(client: PoolClient, learner: string, graphId: string, lock = false) {
@@ -195,6 +198,8 @@ export async function preparePlan(
     input: {
       goal: input.goal, intent: input.intent, scope, assessment_refs: assessmentRefs,
       assessment_md: input.assessment_md, source_catalog: catalog, base_route_ref: input.base_route_ref,
+      intake_answers: input.intake_answers, visual_preference: input.visual_preference,
+      visual_style: input.visual_style,
       existing_nodes: (input.basis?.nodes ?? []).map((node) => ({
         node_ref: versionRef("node", node), objectives: node.objectives, source_refs: node.source_refs,
       })),

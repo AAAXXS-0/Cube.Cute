@@ -38,14 +38,15 @@ export function parseKeeperSuggestions(input: KeeperInput, raw: unknown): Relate
   for (const entry of raw.related) {
     if (!isObject(entry) || canonicalJson(entry.target_node_ref) !== target ||
       !allowed.has(canonicalJson(entry.source_ref)) || !hasText(entry.reason_md) || entry.reason_md.length > 4_000 ||
-      (entry.relation_kind !== "related" && entry.relation_kind !== "analogy" && entry.relation_kind !== "prerequisite")) {
+      !["prerequisite", "shared_concept", "analogy", "related"].includes(String(entry.relation_kind))) {
       throw new ApiError(502, "WORKFLOW_INVALID", "Keeper 提示没有对应本次焦点或已登记的记录版本");
     }
     const source = entry.source_ref as Ref;
+    const relationKind = entry.relation_kind as RelatedDraft["relation_kind"];
     const key = canonicalJson([source, entry.relation_kind]);
     related.set(key, {
       target_node_ref: input.target_node_ref, source_ref: source,
-      relation_kind: entry.relation_kind, reason_md: entry.reason_md,
+      relation_kind: relationKind, reason_md: entry.reason_md,
     });
   }
   return [...related.values()];
@@ -57,9 +58,16 @@ export async function saveRelated(client: PoolClient, learner: string, input: Ke
     await checkRefs(client, learner, [draft.target_node_ref, draft.source_ref]);
     const document: RelatedSuggestion = { ...draft, id: randomUUID(), status: "suggested" };
     await client.query(
-      `INSERT INTO keeper_suggestions (learner_id, graph_id, node_id, id, teacher_job_id, document)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [learner, input.target_node.graph_id, input.target_node.id, document.id, input.teacher_job_id, document],
+      `INSERT INTO keeper_suggestions (
+         learner_id, graph_id, node_id, id, teacher_job_id, document, focus_at_creation, task_snapshot
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [learner, input.target_node.graph_id, input.target_node.id, document.id, input.teacher_job_id, document,
+        input.focus, {
+          target_node_ref: input.target_node_ref,
+          question_ref: versionRef("record", input.question),
+          teacher_job_id: input.teacher_job_id,
+          match_refs: input.matches.map((record) => versionRef("record", record)),
+        }],
     );
     ids.push(document.id);
   }
@@ -86,9 +94,14 @@ export async function readRelated(client: PoolClient, learner: string, nodeId: s
     const key = canonicalJson([document.target_node_ref, document.source_ref, document.relation_kind]);
     if (document.status === "suggested" && seen.has(key)) return [];
     if (document.status === "suggested") seen.add(key);
-    return [{ ...document, updated_at }];
+    return [{
+      ...document,
+      hint_id: document.id,
+      source_refs: [document.source_ref],
+      updated_at,
+    }];
   });
-  return { related };
+  return { hints: related, related };
 }
 
 export async function relatedForReview(client: PoolClient, learner: string, id: string): Promise<RelatedSuggestion> {

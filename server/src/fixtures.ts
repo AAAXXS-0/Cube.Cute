@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import type { EvidenceDraft, FeedbackDraft, Focus, RelatedDraft, RelatedSuggestion, ResumeRequest, Source, StudyGraph, StudyNode, StudyRecord, StudyRoute } from "./model.ts";
+import type { EvidenceDraft, FeedbackDraft, Focus, Ref, RelatedDraft, RelatedSuggestion, ResumeRequest, Source, StudyGraph, StudyNode, StudyRecord, StudyRoute } from "./model.ts";
 import type { TextbookPlan } from "./plan-validation.ts";
 import type { GoalPlan } from "./goal-provider.ts";
 import type { ExamItem, ExamPreview } from "./exams.ts";
@@ -52,7 +52,15 @@ interface Sample {
 
 interface ResumeFixture {
   request: ResumeRequest;
-  expected: { result: { reply_md: string; next_step_md: string } };
+  expected: { result: {
+    reply_md: string;
+    next_step_md: string;
+    branch_summary?: {
+      resolved_points: string[];
+      open_questions: string[];
+      verified_refs: Ref[];
+    };
+  } };
 }
 
 export const fixture = JSON.parse(await readFile(new URL(

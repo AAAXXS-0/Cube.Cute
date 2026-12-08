@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
+import { strFromU8, unzipSync } from "fflate";
 import pg from "pg";
 import { buildApp } from "../src/app.ts";
 import { runExamClock } from "../src/exams.ts";
@@ -97,7 +98,10 @@ test("timed self-test over HTTP and PostgreSQL", { timeout: 45_000 }, async (t) 
     await api("GET", `/refs?kind=exam_item&id=${item.id}&revision=1`, 404);
     await api("GET", "/nodes/" + node + "/records", 200);
     const exported = await fetch(base + "/exports/markdown?graph_id=g_network");
-    assert.equal((await exported.text()).includes(item.prompt_md), false);
+    assert.equal(exported.status, 200);
+    assert.match(exported.headers.get("content-type")!, /application\/zip/i);
+    const archive = unzipSync(new Uint8Array(await exported.arrayBuffer()));
+    assert.ok(Object.values(archive).every((file) => !strFromU8(file).includes(item.prompt_md)));
     const initial = (await workspace()).focus;
     await api("POST", startPath, 422, { confirmed: false, preview_revision: 1, expected_focus_revision: initial.revision });
     await api("POST", startPath, 409, { confirmed: true, preview_revision: 2, expected_focus_revision: initial.revision });
@@ -139,8 +143,10 @@ test("timed self-test over HTTP and PostgreSQL", { timeout: 45_000 }, async (t) 
     assert.match(safe.reply_md, /闭卷/);
     assert.equal(safe.job_id, undefined);
     assert.doesNotMatch(safe.reply_md, /12:02:00/);
-    const { rows } = await pool.query("SELECT id FROM jobs WHERE learner_id = $1", [learner]);
-    assert.deepEqual(rows, []);
+    const { rows } = await pool.query<{ kind: string }>(
+      "SELECT kind FROM jobs WHERE learner_id = $1 ORDER BY created_at, id", [learner],
+    );
+    assert.deepEqual(rows, [{ kind: "exam_check" }]);
   });
 
   await t.test("concurrent answer revisions and submit produce one immutable formal result", async () => {

@@ -7,7 +7,7 @@ import { fixture, miniTextbook } from "./fixtures.ts";
 export async function migrate(pool: Pool): Promise<void> {
   const versions = [
     "001-b1", "002-textbook-import", "003-route-proposals", "004-goal-learning",
-    "005-learning-feedback", "006-keeper-related", "007-timed-exams",
+    "005-learning-feedback", "006-keeper-related", "007-timed-exams", "008-contract-1.0",
   ];
   await transaction(pool, async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(1721001)");

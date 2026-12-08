@@ -32,16 +32,28 @@ export function parseResumeResponse(request: ResumeRequest, raw: unknown): Resum
     return { outcome, issues: issues.map(({ code, message }) => ({ code, message })) };
   }
   if (outcome !== "ok" || !isObject(result) || !hasText(result.reply_md)
-    || !hasText(result.next_step_md) || !Array.isArray(result.used_refs)) {
+    || !hasText(result.next_step_md) || !Array.isArray(result.used_refs)
+    || !isObject(result.branch_summary)
+    || !Array.isArray(result.branch_summary.resolved_points)
+    || !Array.isArray(result.branch_summary.open_questions)
+    || !Array.isArray(result.branch_summary.verified_refs)) {
     throw invalid();
   }
   const allowed = new Set(request.input.allowed_refs.map(canonicalJson));
-  if (!result.used_refs.every((ref) => allowed.has(canonicalJson(ref)))) {
+  if (![...result.used_refs, ...result.branch_summary.verified_refs]
+    .every((ref) => allowed.has(canonicalJson(ref)))) {
     throw new ApiError(502, "WORKFLOW_INVALID", "续学结果使用了请求快照之外的引用");
   }
   return {
     outcome,
-    result: { reply_md: result.reply_md, used_refs: result.used_refs as Ref[], next_step_md: result.next_step_md },
+    result: {
+      reply_md: result.reply_md, used_refs: result.used_refs as Ref[], next_step_md: result.next_step_md,
+      branch_summary: {
+        resolved_points: result.branch_summary.resolved_points as string[],
+        open_questions: result.branch_summary.open_questions as string[],
+        verified_refs: result.branch_summary.verified_refs as Ref[],
+      },
+    },
   };
 }
 
@@ -61,7 +73,13 @@ export const mockResume: ResumeProvider = async (request) => {
     workflow: request.workflow,
     request_id: request.request_id,
     outcome: "ok",
-    result: { ...result, used_refs: latest ? [versionRef("record", latest)] : [] },
+    result: {
+      ...result,
+      used_refs: latest ? [versionRef("record", latest)] : [],
+      branch_summary: matched?.expected.result.branch_summary ?? {
+        resolved_points: [], open_questions: ["本次支线没有留下可复用的已保存成果。"], verified_refs: [],
+      },
+    },
     issues: [],
   };
 };
