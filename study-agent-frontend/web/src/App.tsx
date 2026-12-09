@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { BookOpen, Compass, FlaskConical, Network, RotateCcw } from 'lucide-react';
 import { NavLink, Navigate, Outlet, Route, Routes } from 'react-router-dom';
 import { apiMode, mockApi } from '@/api';
+import { ExamPage } from '@/pages/ExamPage';
 import { GraphsPage } from '@/pages/GraphsPage';
 import { PreparationPage } from '@/pages/PreparationPage';
 import { WorkspacePage } from '@/pages/WorkspacePage';
@@ -42,7 +43,7 @@ function AppShell() {
           <NavLink to="/prepare/textbook"><BookOpen size={16} />教材准备</NavLink>
           <NavLink to="/prepare/goal"><Compass size={16} />目标准备</NavLink>
         </nav>
-        <div className="header-meta"><span className={`mode-badge ${apiMode}`}>{apiMode === 'mock' ? 'LOCAL MOCK' : 'API'}</span><MockControls /><span className="version">v0.1.0</span></div>
+        <div className="header-meta"><span className={`mode-badge ${apiMode}`}>{apiMode === 'mock' ? 'LOCAL MOCK' : 'API'}</span><MockControls /><span className="version">F1–F4 Demo</span></div>
       </header>
       <Outlet />
     </div>
@@ -56,6 +57,7 @@ export default function App() {
         <Route index element={<Navigate to="/graphs" replace />} />
         <Route path="/graphs" element={<GraphsPage />} />
         <Route path="/workspace/:graphId" element={<WorkspacePage />} />
+        <Route path="/exam/:graphId/:nodeId" element={<ExamPage />} />
         <Route path="/prepare/textbook" element={<PreparationPage mode="textbook" />} />
         <Route path="/prepare/goal" element={<PreparationPage mode="goal" />} />
         <Route path="*" element={<Navigate to="/graphs" replace />} />
