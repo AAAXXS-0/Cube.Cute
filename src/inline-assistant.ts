@@ -6,6 +6,7 @@ import { Decoration, DecorationSet, type EditorView } from '@milkdown/kit/prose/
 import { $prose } from '@milkdown/kit/utils'
 import type { MarkdownAssistant } from './assistant.ts'
 import type { ObserveActivity } from './diagnostics.ts'
+import { formulaForCue } from './math-symbols.ts'
 import { isReferenceNode } from './note-reference-model.ts'
 
 interface Suggestion {
@@ -51,7 +52,9 @@ export function earlierText(doc: Node, before: number): string {
 
 interface InlineAssistantOptions {
   assistant: () => MarkdownAssistant
-  completionEnabled: () => boolean
+  formulaShortcutsEnabled: () => boolean
+  proseCompletionEnabled: () => boolean
+  diagramCueEnabled?: () => boolean
   inputMenuActive: (view: EditorView) => boolean
   openPrecedingReview: () => boolean
   isReviewTarget: (target: EventTarget | null) => boolean
@@ -68,7 +71,7 @@ export function inlineAssistant(options: InlineAssistantOptions) {
     let activeAssistant = options.assistant()
 
     function enabled(view: EditorView) {
-      return options.completionEnabled() && !options.inputMenuActive(view)
+      return (options.formulaShortcutsEnabled() || options.proseCompletionEnabled()) && !options.inputMenuActive(view)
     }
 
     function cancel() {
@@ -98,6 +101,20 @@ export function inlineAssistant(options: InlineAssistantOptions) {
       if (hasFormula) return Fragment.fromArray(allowed)
     }
 
+    function buildSuggestion(view: EditorView, position: number, line: string): Suggestion | undefined {
+      const content = line.length <= 600 ? formulaContent(line) : undefined
+      if (!content && line.includes('$\\')) return
+      const suggestion: Suggestion = { position, text: Array.from(line).slice(0, 140).join('') }
+      if (content) {
+        const preview = document.createDocumentFragment()
+        DOMSerializer.fromSchema(view.state.schema).serializeFragment(content, {}, preview)
+        if (preview.querySelector('.katex-error')) return
+        suggestion.formula = { content, preview }
+        suggestion.text = line
+      }
+      return suggestion
+    }
+
     function schedule(view: EditorView, immediate = false) {
       cancel()
       const { doc, selection } = view.state
@@ -105,10 +122,28 @@ export function inlineAssistant(options: InlineAssistantOptions) {
       if (!enabled(view) || !cursor || cursor.parent.type.name !== 'paragraph') return
       const prefix = cursor.parent.textBetween(0, cursor.parentOffset, '\n', leafText)
       if (prefix.trim().length < 2 || diagramCue(prefix) !== null) return
+
+      const localFormula = formulaForCue(prefix)
+      if (localFormula) {
+        if (!options.formulaShortcutsEnabled()) return
+        const suggestion = buildSuggestion(view, cursor.pos, localFormula)
+        if (suggestion) {
+          timer = window.setTimeout(() => {
+            if (!view.isDestroyed && !composing && !view.composing && options.formulaShortcutsEnabled()
+              && !options.inputMenuActive(view) && view.state.doc === doc && view.state.selection.eq(selection)) {
+              view.dispatch(view.state.tr.setMeta(suggestionKey, suggestion))
+            }
+          }, immediate ? 0 : 10)
+        }
+        return
+      }
+
+      if (!options.proseCompletionEnabled()) return
       const suffix = cursor.parent.textBetween(cursor.parentOffset, cursor.parent.content.size, '\n', leafText).slice(0, 500)
       const isCurrent = () => !view.isDestroyed && !composing && !view.composing
         && (view.hasFocus() || options.isReviewTarget(view.dom.ownerDocument.activeElement))
-        && enabled(view) && view.state.doc === doc && view.state.selection.eq(selection)
+        && options.proseCompletionEnabled() && !options.inputMenuActive(view)
+        && view.state.doc === doc && view.state.selection.eq(selection)
       const queuedAt = performance.now()
 
       timer = window.setTimeout(async () => {
@@ -134,21 +169,10 @@ export function inlineAssistant(options: InlineAssistantOptions) {
             activity?.finish('empty', '没有可显示的补全')
             return
           }
-          const content = line.length <= 600 ? formulaContent(line) : undefined
-          if (!content && line.includes('$\\')) {
-            activity?.finish('error', '补全未能解析为完整公式')
+          const suggestion = buildSuggestion(view, cursor.pos, line)
+          if (!suggestion) {
+            activity?.finish('error', line.includes('$\\') ? '补全未能解析为完整公式' : '公式无法渲染')
             return
-          }
-          const suggestion: Suggestion = { position: cursor.pos, text: Array.from(line).slice(0, 140).join('') }
-          if (content) {
-            const preview = document.createDocumentFragment()
-            DOMSerializer.fromSchema(view.state.schema).serializeFragment(content, {}, preview)
-            if (preview.querySelector('.katex-error')) {
-              activity?.finish('error', '公式无法渲染')
-              return
-            }
-            suggestion.formula = { content, preview }
-            suggestion.text = line
           }
           view.dispatch(view.state.tr.setMeta(suggestionKey, suggestion))
           activity?.finish('success', '已显示建议')
@@ -225,7 +249,9 @@ export function inlineAssistant(options: InlineAssistantOptions) {
             const { doc, selection } = view.state
             const { $from } = selection
             if (!selection.empty || $from.depth !== 1 || $from.parent.type.name !== 'paragraph' || $from.parentOffset !== $from.parent.content.size) return false
-            const cue = diagramCue($from.parent.textBetween(0, $from.parent.content.size, '\n', '\n'))
+            const cue = (options.diagramCueEnabled?.() ?? true)
+              ? diagramCue($from.parent.textBetween(0, $from.parent.content.size, '\n', '\n'))
+              : null
             if (cue !== null) {
               const context = cue || earlierText(doc, $from.before(1))
               queueMicrotask(() => {

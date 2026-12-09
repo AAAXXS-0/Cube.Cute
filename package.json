@@ -3,6 +3,10 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "exports": {
+    ".": "./src/editor.ts",
+    "./style.css": "./src/editor.css"
+  },
   "engines": {
     "node": ">=22.18.0"
   },

@@ -84,8 +84,9 @@ export function insertVisualMath(view: EditorView, { glyph, latex }: Pick<MathCh
   if (range) view.dispatch(closeHistory(view.state.tr))
 }
 
-export function createMathCompletion(host: HTMLElement, enabled: () => boolean) {
+export function createMathCompletion(host: HTMLElement, enabled: () => boolean, popupContainer: HTMLElement = host) {
   const doc = host.ownerDocument
+  const popupHost = popupContainer
   const dialog = doc.createElement('dialog')
   const palette = doc.createElement('div')
   const forms = doc.createElement('div')
@@ -128,7 +129,7 @@ export function createMathCompletion(host: HTMLElement, enabled: () => boolean) 
     forms.hidden = true
     forms.replaceChildren()
     if (dialog.open) dialog.close()
-    if (palette.parentElement === dialog) host.append(palette)
+    if (palette.parentElement === dialog) popupHost.append(palette)
   }
 
   function place(popup: HTMLElement, anchor: { left: number; top: number; bottom: number }) {
@@ -438,7 +439,7 @@ export function createMathCompletion(host: HTMLElement, enabled: () => boolean) 
       }, options)
       window.addEventListener('resize', () => placePopups(view), options)
       window.addEventListener('scroll', () => placePopups(view), { ...options, capture: true, passive: true })
-      host.append(dialog, palette)
+      popupHost.append(dialog, palette)
       return {
         update(editorView, previous) {
           if (editorView.state.doc !== previous.doc) dismissed = undefined
@@ -462,5 +463,9 @@ export function createMathCompletion(host: HTMLElement, enabled: () => boolean) 
     return !!trigger && !sameTarget(dismissed, trigger)
   }
 
-  return { plugin, active, close }
+  function contains(node: EventTarget | null): boolean {
+    return node instanceof Node && (dialog.contains(node) || palette.contains(node) || forms.contains(node))
+  }
+
+  return { plugin, active, close, contains, isEditing: () => !!session || dialog.open }
 }

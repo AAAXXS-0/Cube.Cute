@@ -1,5 +1,11 @@
 # 更新日志
 
+## 2026-12-09 · 嵌入式黑板与计时自测契约（E1–E3）
+
+- **模式与能力开关（E1）**　新增 `mode: 'standalone' | 'card' | 'exam'`，并在 `card` / `exam` 模式下隐藏右侧写作助手栏、笔记标题与目录；将纯本地公式模板快捷键（`enableFormulaShortcuts`）与 AI 文本续写（`enableProseCompletion`）、停笔自动审查（`enableAutoReview`）彻底拆分，`exam` 模式隐藏一切 AI 入口并硬拦截所有模型网络调用。
+- **黑板缩放 Portal 与静态渲染（E2）**　支持 `popupContainer` 将 `@` 引用与 `#M` / 公式弹窗挂载到指定容器（如 `document.body`）以避免黑板 `transform: scale` 坐标漂移与裁切；导出 `renderStudyMarkdownStatic`（含 KaTeX、Mermaid 折叠与高亮下划线）及 `onBlur` 失焦钩子；在 `package.json` 规范纯前端导出入口。
+- **主系统联动钩子（E3）**　支持 `externalReferences` / `onSelectExternalReference` 外部 `@` 引用搜索与回调、`highlights` / `setHighlights` / `onHighlightClick` 反馈原文分级高亮与点击联动，以及 `Ctrl+Shift+Enter` 触发 `onFinishExpression`。
+
 ## 2026-11-30 · 按篇保存、增量检查和笔记目录
 
 - **本地草稿**　每篇笔记单独保存正文和流程图折叠状态，已有本地笔记会自动迁移。两个标签页分别改两篇笔记时，各自保存。两页从同一版本开始修改同一篇笔记时，后保存的改动会存为「并行副本」，在「本地笔记」里可以找到两个版本。

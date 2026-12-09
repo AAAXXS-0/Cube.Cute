@@ -28,6 +28,7 @@ import {
   documentFormatBlockLimit, documentFormatLimit, isDocumentFormatRequest, keepsMarkdownContent, prepareDocumentFormat,
 } from './document-format.ts'
 import { createFormatPreview } from './format-preview.ts'
+import { highlightsKey, highlightsPlugin, type EditorHighlight } from './highlights.ts'
 import { earlierText, inlineAssistant, suggestionKey } from './inline-assistant.ts'
 import { createMathCompletion, insertVisualMath } from './math-completion.ts'
 import { searchMathSymbols, type MathChoice } from './math-symbols.ts'
@@ -36,11 +37,16 @@ import { createMermaidFold, getMermaidFolds, restoreMermaidFolds } from './merma
 import { createModelReview } from './model-review.ts'
 import { createNoteOutline } from './note-outline.ts'
 import { preservesReferences, referenceBoundary, referenceLink, referenceMarkdown } from './note-reference-model.ts'
-import { createNoteReferences, upgradeReferenceLabels } from './note-references.ts'
+import { createNoteReferences, upgradeReferenceLabels, type ExternalReferenceCandidate } from './note-references.ts'
 import {
   precedingReview, precedingReviewKey, precedingSuggestions, samePrecedingSuggestion, samePrecedingTarget,
   type FormulaSuggestion, type PrecedingReviewUpdate, type PrecedingSuggestion,
 } from './preceding-review.ts'
+import { renderStudyMarkdownStatic, type StaticMarkdownRenderOptions } from './static-render.ts'
+
+export type EditorMode = 'standalone' | 'card' | 'exam'
+export type { EditorHighlight, ExternalReferenceCandidate, StaticMarkdownRenderOptions }
+export { renderStudyMarkdownStatic }
 
 export interface StudyMarkdownEditorOptions {
   markdown?: string
@@ -49,6 +55,17 @@ export interface StudyMarkdownEditorOptions {
   onChange?: (markdown: string) => void
   onMermaidFoldChange?: () => void
   observeActivity?: ObserveActivity
+  mode?: EditorMode
+  enableFormulaShortcuts?: boolean
+  enableProseCompletion?: boolean
+  enableAutoReview?: boolean
+  popupContainer?: HTMLElement
+  externalReferences?: (keyword: string) => Promise<readonly ExternalReferenceCandidate[]>
+  onSelectExternalReference?: (candidate: ExternalReferenceCandidate) => void
+  highlights?: readonly EditorHighlight[]
+  onHighlightClick?: (highlightId: string) => void
+  onFinishExpression?: (markdown: string) => void
+  onBlur?: (markdown: string) => void
 }
 
 export interface StudyMarkdownEditor {
@@ -56,6 +73,7 @@ export interface StudyMarkdownEditor {
   getMermaidFolds(): string[]
   setMarkdown(markdown: string, options?: { resetHistory?: boolean; mermaidFolds?: readonly string[] }): void
   setAssistant(assistant: MarkdownAssistant): void
+  setHighlights(highlights: readonly EditorHighlight[]): void
   focus(): void
   destroy(): Promise<void>
 }
@@ -81,6 +99,7 @@ const layout = `
         <span class="study-document-label">当前笔记</span>
         <div class="study-document-controls" data-part="document-controls">
           <button type="button" class="study-mermaid-collapse" data-part="collapse-diagrams" hidden>全部收起流程图</button>
+          <button type="button" class="study-compact-format" data-part="compact-format" hidden>整理排版</button>
           <button type="button" class="study-symbol-toggle" data-part="symbols" aria-expanded="false" title="在正文输入 #M 搜索数学符号">数学符号</button>
           <div class="study-view-switch" role="group" aria-label="编辑模式">
             <button type="button" data-part="visual-tab" aria-pressed="true">可视编辑</button>
@@ -221,17 +240,38 @@ export async function mountStudyMarkdownEditor(
   root: HTMLElement,
   {
     markdown = '', mermaidFolds = [], assistant = createLocalMarkdownAssistant(), onChange,
-    onMermaidFoldChange, observeActivity,
+    onMermaidFoldChange, observeActivity, mode = 'standalone', enableFormulaShortcuts = true,
+    enableProseCompletion, enableAutoReview, popupContainer, externalReferences,
+    onSelectExternalReference, highlights = [], onHighlightClick, onFinishExpression, onBlur,
   }: StudyMarkdownEditorOptions = {},
 ): Promise<StudyMarkdownEditor> {
+  const editorMode: EditorMode = mode
+  const formulaShortcutsEnabled = enableFormulaShortcuts
+  const proseCompletionEnabled = editorMode === 'exam' ? false : (enableProseCompletion ?? (editorMode === 'standalone'))
+  const autoReviewEnabled = editorMode === 'exam' ? false : (enableAutoReview ?? (editorMode === 'standalone'))
+  const createExamGuardAssistant = (): MarkdownAssistant => ({
+    label: '本地规则',
+    source: 'local',
+    async complete() { return null },
+    format: formatMarkdown,
+    async diagram() { return null },
+  })
+  let activeAssistant = editorMode === 'exam' ? createExamGuardAssistant() : assistant
+
   root.innerHTML = layout
+  const workspace = root.querySelector<HTMLElement>('.study-editor-workspace')!
+  workspace.dataset.mode = editorMode
+  const assistantPanel = root.querySelector<HTMLElement>('.study-assistant-panel')!
   const part = <T extends HTMLElement>(name: string) => root.querySelector<T>(`[data-part="${name}"]`)!
   const visual = part('visual')
   const source = part<HTMLTextAreaElement>('source')
   const visualTab = part('visual-tab')
   const sourceTab = part('source-tab')
   const documentControls = part('document-controls')
+  const compactFormatButton = part<HTMLButtonElement>('compact-format')
   const symbolButton = part<HTMLButtonElement>('symbols')
+  symbolButton.hidden = !formulaShortcutsEnabled
+  compactFormatButton.hidden = editorMode !== 'card'
   const symbolPicker = part<HTMLFormElement>('symbol-picker')
   const symbolQuery = part<HTMLInputElement>('symbol-query')
   const symbolResults = part('symbol-results')
@@ -257,6 +297,8 @@ export async function mountStudyMarkdownEditor(
   const formatScope = part('format-scope')
   const formatPane = part('format-preview-pane')
   const formatVerdict = part('format-verdict')
+  const sidebarVerdict = part('sidebar-verdict')
+  const previewVerdict = part('preview-verdict')
   const expandPreview = part<HTMLButtonElement>('expand-preview')
   const diagramReady = part('diagram-ready')
   const status = part('status')
@@ -275,20 +317,25 @@ export async function mountStudyMarkdownEditor(
   let displayedSuggestions: PrecedingSuggestion[] = []
   let reviewProgress: 'idle' | 'checking' | 'error' = 'idle'
   let applyingModelSuggestion = false
-  const mathCompletion = createMathCompletion(visual, () => !sourceMode)
-  const references = createNoteReferences(visual, () => !sourceMode)
+  const portalContainer = popupContainer ?? root
+  const mathCompletion = createMathCompletion(visual, () => !sourceMode && formulaShortcutsEnabled, portalContainer)
+  const references = createNoteReferences(visual, () => !sourceMode, {
+    popupContainer: portalContainer,
+    externalReferences,
+    onSelectExternalReference,
+  })
   const mermaidFold = createMermaidFold(part<HTMLButtonElement>('collapse-diagrams'), () => !sourceMode, () => onMermaidFoldChange?.())
-  const outline = createNoteOutline(part<HTMLDetailsElement>('outline'), () => !sourceMode && formatPane.hidden, eventOptions)
+  const outline = createNoteOutline(part<HTMLDetailsElement>('outline'), () => editorMode === 'standalone' && !sourceMode && formatPane.hidden, eventOptions)
   const inputMenuActive = (editorView: EditorView) => references.active() || mathCompletion.active(editorView)
 
   function isReviewTarget(target: EventTarget | null) {
-    return !precedingPanel.hidden && target instanceof Node
+    return editorMode === 'standalone' && !precedingPanel.hidden && target instanceof Node
       && (precedingPanel.contains(target) || precedingButton.contains(target))
   }
 
   const modelReview = createModelReview({
-    assistant: () => assistant,
-    enabled: (editorView) => !sourceMode && !inputMenuActive(editorView),
+    assistant: () => activeAssistant,
+    enabled: (editorView) => autoReviewEnabled && !sourceMode && !inputMenuActive(editorView),
     focused: (editorView) => editorView.hasFocus() || isReviewTarget(editorView.dom.ownerDocument.activeElement),
     onProgress(editorView, progress) {
       if (reviewProgress === progress) return
@@ -299,8 +346,9 @@ export async function mountStudyMarkdownEditor(
   })
 
   function showAssistant() {
-    part('provider').textContent = assistant.label
-    part('completion-hint').textContent = assistant.label === '本地规则' ? '试写「例如」「分数：」或「积分：」' : '停顿时显示建议，也可按 Alt + Enter'
+    if (editorMode !== 'standalone') return
+    part('provider').textContent = activeAssistant.label
+    part('completion-hint').textContent = activeAssistant.label === '本地规则' ? '试写「例如」「分数：」或「积分：」' : '停顿时显示建议，也可按 Alt + Enter'
   }
   showAssistant()
 
@@ -357,17 +405,21 @@ export async function mountStudyMarkdownEditor(
     }))
     ctx.update(remarkStringifyOptionsCtx, (previous) => ({ ...previous, bullet: '-' as const, fence: '`' as const }))
   }).use(referenceMarkdown).use(referenceBoundary).use(referenceLink).use(references.plugin)
-    .use(mermaidFold.plugin).use(outline.plugin).use(mathCompletion.plugin).use(precedingReview(refreshPreceding, (editorView) => {
-    if (applyingModelSuggestion) modelReview.cancel(editorView)
+    .use(mermaidFold.plugin).use(outline.plugin).use(mathCompletion.plugin)
+    .use(highlightsPlugin(highlights, onHighlightClick))
+    .use(precedingReview(refreshPreceding, (editorView) => {
+    if (applyingModelSuggestion || !autoReviewEnabled) modelReview.cancel(editorView)
     else modelReview.schedule(editorView)
   })).use(inlineAssistant({
-    assistant: () => assistant,
-    completionEnabled: () => completion.checked && !sourceMode,
+    assistant: () => activeAssistant,
+    formulaShortcutsEnabled: () => !sourceMode && formulaShortcutsEnabled,
+    proseCompletionEnabled: () => !sourceMode && proseCompletionEnabled && (editorMode !== 'standalone' || completion.checked),
+    diagramCueEnabled: () => editorMode !== 'exam',
     inputMenuActive,
-    openPrecedingReview: () => openPreceding(true),
+    openPrecedingReview: () => editorMode === 'standalone' && openPreceding(true),
     isReviewTarget,
     observeActivity,
-    onDiagramCue: (text) => { void generateDiagram(text, true) },
+    onDiagramCue: (text) => { if (editorMode !== 'exam') void generateDiagram(text, true) },
     onCompletionError: () => notify('补全暂时失败，可以继续编辑。', true),
   }))
 
@@ -548,7 +600,7 @@ export async function mountStudyMarkdownEditor(
     organizeForm.hidden = !open
     organizeButton.setAttribute('aria-expanded', String(open))
     if (open) {
-      const model = !!assistant.organize
+      const model = !!activeAssistant.organize
       organizeThinking.parentElement!.hidden = !model
       organizeThinking.checked = false
       part('organize-description').textContent = model
@@ -617,7 +669,7 @@ export async function mountStudyMarkdownEditor(
   }
 
   function refreshPreceding(state: EditorState) {
-    const items = sourceMode ? [] : precedingSuggestions(state)
+    const items = sourceMode ? [] : precedingSuggestions(state, formulaShortcutsEnabled)
     precedingHint.textContent = items.length ? `上文有 ${items.length} 处建议 · Alt+Enter`
       : reviewProgress === 'checking' ? '正在检查上文…' : '查看公式、强调和流程图建议'
     if (precedingPanel.hidden) return
@@ -738,7 +790,7 @@ export async function mountStudyMarkdownEditor(
       documentControls.hidden = visual.hidden = source.hidden = toolbar.hidden = true
       expandPreview.hidden = true
       expandPreview.setAttribute('aria-expanded', 'true')
-      part('preview-verdict').append(formatVerdict)
+      previewVerdict.append(formatVerdict)
       formatPreview.open({
         before: documents.before, after: documents.after, renderCode,
         originalMarkdown: proposal.originalMarkdown, formattedMarkdown: proposal.after,
@@ -760,7 +812,7 @@ export async function mountStudyMarkdownEditor(
     outline.refresh()
     expandPreview.hidden = false
     expandPreview.setAttribute('aria-expanded', 'false')
-    part('sidebar-verdict').append(formatVerdict)
+    sidebarVerdict.append(formatVerdict)
     if (returnToEditing) {
       if (sourceMode) source.focus({ preventScroll: true })
       else view.focus()
@@ -847,7 +899,8 @@ export async function mountStudyMarkdownEditor(
     return from < to ? { from, to } : null
   }
 
-  async function proposeFormat() {
+  async function proposeFormat(autoOpenPreview = false) {
+    if (editorMode === 'exam') return
     const before = getMarkdown()
     if (!before.trim()) {
       notify('写一些内容后再整理格式。')
@@ -858,7 +911,7 @@ export async function mountStudyMarkdownEditor(
     setDiagramForm(false)
     setOrganizeForm(false)
     const controller = startOperation('正在整理格式…')
-    const activity = observeActivity?.({ action: 'format', source: assistant.source ?? 'host' })
+    const activity = observeActivity?.({ action: 'format', source: activeAssistant.source ?? 'host' })
     try {
       const range = formatRange()
       if (range === null) {
@@ -872,7 +925,7 @@ export async function mountStudyMarkdownEditor(
           ? crepe.editor.action((ctx) => ctx.get(serializerCtx)(doc.copy(doc.content.cut(range.from, range.to))))
           : before.slice(range.from, range.to)
       }
-      let after = await assistant.format(original, controller.signal, activity?.receive)
+      let after = await activeAssistant.format(original, controller.signal, activity?.receive)
       if (controller.signal.aborted) {
         activity?.finish('cancelled')
         return
@@ -885,6 +938,7 @@ export async function mountStudyMarkdownEditor(
       if (!after.trim()) throw new Error('整理结果为空。')
       if (range && initialSourceMode) after = after.replace(/(?:\r\n|\n|\r)+$/, '')
       previewFormat({ before, after, range, doc, sourceMode: initialSourceMode }, original, range ? '选中块' : '整篇笔记')
+      if (autoOpenPreview) openFormatPreview()
       notify('')
       activity?.finish('success', '整理预览待确认')
     } catch {
@@ -896,7 +950,7 @@ export async function mountStudyMarkdownEditor(
   }
 
   async function proposeOrganization() {
-    if (pending) return
+    if (editorMode === 'exam' || pending) return
     const before = getMarkdown()
     if (!before.trim()) {
       notify('写一些内容后再整理全文。')
@@ -910,7 +964,7 @@ export async function mountStudyMarkdownEditor(
     }
 
     const thinking = organizeThinking.checked
-    const currentAssistant = assistant
+    const currentAssistant = activeAssistant
     const controller = startOperation('正在整理全文，可以继续编辑。')
     organizing = controller
     organizeForm.setAttribute('aria-busy', 'true')
@@ -995,7 +1049,7 @@ export async function mountStudyMarkdownEditor(
   }
 
   async function generateDiagram(text: string, automatic = false) {
-    if (organizing) return
+    if (editorMode === 'exam' || organizing) return
     setOrganizeForm(false)
     if (!text.trim()) {
       setDiagramForm(true)
@@ -1007,9 +1061,9 @@ export async function mountStudyMarkdownEditor(
     const before = getMarkdown()
     const selection = view.state.selection
     const controller = startOperation('正在生成流程图…')
-    const activity = observeActivity?.({ action: 'diagram', source: assistant.source ?? 'host' })
+    const activity = observeActivity?.({ action: 'diagram', source: activeAssistant.source ?? 'host' })
     try {
-      const result = await assistant.diagram(text.trim(), controller.signal, activity?.receive)
+      const result = await activeAssistant.diagram(text.trim(), controller.signal, activity?.receive)
       if (controller.signal.aborted) {
         activity?.finish('cancelled')
         return
@@ -1065,7 +1119,27 @@ export async function mountStudyMarkdownEditor(
     event.preventDefault()
     closePreceding(true)
   }, eventOptions)
+  compactFormatButton.addEventListener('click', () => { void proposeFormat(true) }, eventOptions)
   formatButton.addEventListener('click', () => { void proposeFormat() }, eventOptions)
+  if (onFinishExpression) {
+    root.addEventListener('keydown', (event) => {
+      if (event.isComposing || event.keyCode === 229) return
+      if (event.key === 'Enter' && event.shiftKey && (event.ctrlKey || event.metaKey) && !event.altKey) {
+        event.preventDefault()
+        event.stopPropagation()
+        onFinishExpression(getMarkdown())
+      }
+    }, { ...eventOptions, capture: true })
+  }
+  if (onBlur) {
+    const isInsideEditorOrPopup = (target: EventTarget | null) =>
+      target instanceof Node && (root.contains(target) || references.contains(target) || mathCompletion.contains(target))
+    root.addEventListener('focusout', (event) => {
+      if (!isInsideEditorOrPopup(event.relatedTarget) && !mathCompletion.isEditing()) {
+        onBlur(getMarkdown())
+      }
+    }, eventOptions)
+  }
   organizeButton.addEventListener('click', () => {
     if (!organizeForm.hidden) {
       setOrganizeForm(false)
@@ -1170,17 +1244,25 @@ export async function mountStudyMarkdownEditor(
   part('discard-diagram').addEventListener('click', () => { dismissDiagram(); notify('') }, eventOptions)
   part('insert-diagram').addEventListener('click', () => { if (generated) insertDiagram(generated) }, eventOptions)
 
+  if (editorMode !== 'standalone') {
+    assistantPanel.remove()
+  }
+
   return {
     getMarkdown,
     getMermaidFolds: () => getMermaidFolds(view.state),
     setMarkdown,
     setAssistant(next) {
-      if (assistant === next) return
-      assistant = next
+      const resolved = editorMode === 'exam' ? createExamGuardAssistant() : next
+      if (activeAssistant === resolved) return
+      activeAssistant = resolved
       resetAssistantActions()
       modelReview.cancel(view)
       view.dispatch(view.state.tr.setMeta(suggestionKey, null).setMeta(precedingReviewKey, { type: 'clear-model' } satisfies PrecedingReviewUpdate))
       showAssistant()
+    },
+    setHighlights(next) {
+      view.dispatch(view.state.tr.setMeta(highlightsKey, next))
     },
     focus,
     async destroy() {

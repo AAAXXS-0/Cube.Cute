@@ -22,16 +22,20 @@ function mermaidBlocks(doc: ProseNode) {
   return blocks
 }
 
-function diagramSignature(node: ProseNode) {
-  const cached = signatureCache.get(node)
-  if (cached) return cached
-  const source = node.textContent.replace(/\r\n/g, '\n').trimEnd()
+export function diagramSignatureFromCode(raw: string): string {
+  const source = raw.replace(/\r\n/g, '\n').trimEnd()
   // FNV-1a helps match a diagram after a Markdown reparse without storing its code twice.
   let hash = 0xcbf29ce484222325n
   for (let i = 0; i < source.length; i++) {
     hash = BigInt.asUintN(64, (hash ^ BigInt(source.charCodeAt(i))) * 0x100000001b3n)
   }
-  const signature = hash.toString(36)
+  return hash.toString(36)
+}
+
+function diagramSignature(node: ProseNode) {
+  const cached = signatureCache.get(node)
+  if (cached) return cached
+  const signature = diagramSignatureFromCode(node.textContent)
   signatureCache.set(node, signature)
   return signature
 }

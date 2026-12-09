@@ -178,17 +178,19 @@ export function recentReviewParagraphs(state: EditorState): ReviewParagraph[] {
   return paragraphs
 }
 
-export function precedingSuggestions(state: EditorState): PrecedingSuggestion[] {
+export function precedingSuggestions(state: EditorState, includeLocal = true): PrecedingSuggestion[] {
   const paragraphs = recentReviewParagraphs(state)
   const { ignored = [], model = [] } = precedingReviewKey.getState(state) ?? {}
   const suggestions = model.filter((item) => paragraphs.some(({ node, pos, through }) => item.kind === 'diagram'
     ? item.from === pos && item.to === pos + node.nodeSize && through === node.content.size
     : item.from > pos && item.to <= pos + 1 + through))
-  for (const { node, pos, through } of paragraphs) {
-    for (const original of scanParagraph(node)) {
-      if (original.to > through) continue
-      const item = { ...original, from: pos + 1 + original.from, to: pos + 1 + original.to }
-      if (!suggestions.some((current) => samePrecedingTarget(current, item))) suggestions.push(item)
+  if (includeLocal) {
+    for (const { node, pos, through } of paragraphs) {
+      for (const original of scanParagraph(node)) {
+        if (original.to > through) continue
+        const item = { ...original, from: pos + 1 + original.from, to: pos + 1 + original.to }
+        if (!suggestions.some((current) => samePrecedingTarget(current, item))) suggestions.push(item)
+      }
     }
   }
   return suggestions.filter((item) => !ignored.some((old) => samePrecedingTarget(item, old)))

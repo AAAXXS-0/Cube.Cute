@@ -17,8 +17,31 @@ interface Session {
 }
 interface OpenLink { element: HTMLAnchorElement; source?: ReferenceRange }
 
+export interface ExternalReferenceCandidate {
+  id: string
+  label: string
+  preview: string
+  ref: {
+    kind: 'source' | 'node' | 'route' | 'record' | 'exam_item' | 'board'
+    id: string
+    revision: number
+    locator?: Record<string, unknown>
+  }
+}
+
+export interface NoteReferencesOptions {
+  popupContainer?: HTMLElement
+  externalReferences?: (keyword: string) => Promise<readonly ExternalReferenceCandidate[]>
+  onSelectExternalReference?: (candidate: ExternalReferenceCandidate) => void
+}
+
+type ChoiceEntry =
+  | { kind: 'local'; candidate: ReferenceCandidate }
+  | { kind: 'external'; candidate: ExternalReferenceCandidate }
+
 const highlightKey = new PluginKey<DecorationSet>('study-reference-highlight')
 const inlineQuery = /[@＠]([^@＠#＃\uFFFC\n\r。！？；，、：]{0,60})$/u
+const inlineQueryWithHash = /[@＠]([^@＠\uFFFC\n\r。！？；，、：]{0,60})$/u
 let nextOptionsId = 0
 
 export function upgradeReferenceLabels(view: EditorView) {
@@ -37,13 +60,13 @@ export function upgradeReferenceLabels(view: EditorView) {
   return true
 }
 
-function queryAtCursor(state: EditorState): Query | undefined {
+function queryAtCursor(state: EditorState, allowHash = false): Query | undefined {
   const { doc, selection } = state
   const cursor = selection instanceof TextSelection ? selection.$cursor : null
   if (!cursor || !canPlaceReference(doc, cursor.pos)) return
   const { parent, parentOffset, pos } = cursor
   const before = parent.textBetween(0, parentOffset, '', '\uFFFC')
-  const match = before.slice(-62).match(inlineQuery)
+  const match = before.slice(-62).match(allowHash ? inlineQueryWithHash : inlineQuery)
   if (!match) return
   const at = before.length - match[0].length
   const prefix = before.slice(0, at)
@@ -57,9 +80,10 @@ function queryAtCursor(state: EditorState): Query | undefined {
   return { from, to: pos, keyword: match[1] }
 }
 
-export function createNoteReferences(host: HTMLElement, enabled: () => boolean) {
+export function createNoteReferences(host: HTMLElement, enabled: () => boolean, options: NoteReferencesOptions = {}) {
   const doc = host.ownerDocument
   const win = doc.defaultView!
+  const popupHost = options.popupContainer ?? host
   const ui = doc.createElement('div')
   const optionsId = 'study-reference-options-' + ++nextOptionsId
   ui.innerHTML = [
@@ -89,6 +113,9 @@ export function createNoteReferences(host: HTMLElement, enabled: () => boolean) 
 
   let session: Session | undefined
   let choices: ReferenceCandidate[] = []
+  let externalChoices: ExternalReferenceCandidate[] = []
+  let entries: ChoiceEntry[] = []
+  let externalRequestId = 0
   let index = 0
   let owner: HTMLElement | undefined
   let dismissedAt: number | undefined
@@ -120,6 +147,9 @@ export function createNoteReferences(host: HTMLElement, enabled: () => boolean) 
 
   function closeMenu() {
     session = undefined
+    externalRequestId++
+    externalChoices = []
+    entries = []
     menu.hidden = pick.hidden = true
     if (owner?.getAttribute('aria-controls') === optionsId) {
       for (const name of ['aria-controls', 'aria-autocomplete', 'aria-activedescendant']) owner.removeAttribute(name)
@@ -178,15 +208,20 @@ export function createNoteReferences(host: HTMLElement, enabled: () => boolean) 
     return button
   }
 
-  function showChoices(view: EditorView) {
+  function renderOptions(view: EditorView) {
     if (!session) return
-    choices = referenceCandidates(session.doc, session.insertion, session.keyword)
-    results.replaceChildren(...choices.map(({ text, context }, i) => option(text, context, i)))
+    entries = [
+      ...choices.map((candidate): ChoiceEntry => ({ kind: 'local', candidate })),
+      ...externalChoices.map((candidate): ChoiceEntry => ({ kind: 'external', candidate })),
+    ]
+    results.replaceChildren(...entries.map((entry, i) => entry.kind === 'local'
+      ? option(entry.candidate.text, entry.candidate.context, i)
+      : option(entry.candidate.label, entry.candidate.preview, i)))
     results.scrollTop = 0
-    pickOption.id = optionsId + '-' + choices.length
-    pickOption.dataset.optionIndex = String(choices.length)
+    pickOption.id = optionsId + '-' + entries.length
+    pickOption.dataset.optionIndex = String(entries.length)
     empty.textContent = session.keyword.trim() ? '没有匹配的原句。' : '附近还没有候选。'
-    empty.hidden = choices.length > 0
+    empty.hidden = entries.length > 0
     menu.hidden = false
     input.parentElement!.hidden = session.mode !== 'search'
     owner = session.mode === 'typing' ? view.dom : input
@@ -194,6 +229,24 @@ export function createNoteReferences(host: HTMLElement, enabled: () => boolean) 
     owner.setAttribute('aria-autocomplete', 'list')
     selectOption(0, false)
     placePopups(view)
+  }
+
+  function showChoices(view: EditorView) {
+    if (!session) return
+    const currentSession = session
+    choices = referenceCandidates(session.doc, session.insertion, session.keyword)
+    externalChoices = []
+    renderOptions(view)
+    if (options.externalReferences) {
+      const requestId = ++externalRequestId
+      void options.externalReferences(currentSession.keyword).then((list) => {
+        if (requestId !== externalRequestId || session !== currentSession || view.isDestroyed) return
+        externalChoices = [...list]
+        renderOptions(view)
+      }).catch(() => {
+        // Keep local candidates if external lookup fails.
+      })
+    }
   }
 
   function openFromToolbar(view: EditorView) {
@@ -272,9 +325,25 @@ export function createNoteReferences(host: HTMLElement, enabled: () => boolean) 
     updateSelection(view)
   }
 
+  function chooseExternal(view: EditorView, candidate: ExternalReferenceCandidate) {
+    const current = session
+    const { state } = view
+    if (current?.doc !== state.doc) return
+    const { from, to } = current.insertion
+    closeMenu()
+    const tr = closeHistory(state.tr)
+    tr.insertText(candidate.label, from, to)
+    tr.setSelection(TextSelection.create(tr.doc, from + candidate.label.length))
+    view.dispatch(tr.scrollIntoView())
+    view.dispatch(closeHistory(view.state.tr))
+    view.focus()
+    options.onSelectExternalReference?.(candidate)
+  }
+
   function chooseOption(view: EditorView, optionIndex: number) {
-    const choice = choices[optionIndex]
-    if (choice) chooseSource(view, choice)
+    const entry = entries[optionIndex]
+    if (entry?.kind === 'local') chooseSource(view, entry.candidate)
+    else if (entry?.kind === 'external') chooseExternal(view, entry.candidate)
     else pickFromDocument(view)
   }
 
@@ -315,7 +384,8 @@ export function createNoteReferences(host: HTMLElement, enabled: () => boolean) 
 
   function syncTyping(view: EditorView, previous?: EditorState) {
     if (!enabled() || !view.hasFocus() || view.composing || (session && session.mode !== 'typing')) return
-    const query = queryAtCursor(view.state)
+    const allowHash = !!options.externalReferences
+    const query = queryAtCursor(view.state, allowHash)
     if (!query) {
       dismissedAt = undefined
       if (session) closeMenu()
@@ -325,7 +395,7 @@ export function createNoteReferences(host: HTMLElement, enabled: () => boolean) 
     const continuing = session?.insertion.from === from
     if (continuing && session?.doc === view.state.doc && session.insertion.to === to) return
     const changed = previous?.doc.content.findDiffStart(view.state.doc.content)
-    if (changed === from && previous && queryAtCursor(previous)?.from !== from) dismissedAt = undefined
+    if (changed === from && previous && queryAtCursor(previous, allowHash)?.from !== from) dismissedAt = undefined
     if (!continuing && (from === dismissedAt || changed == null || changed < from || changed >= to)) {
       if (session) closeMenu()
       return
@@ -374,7 +444,7 @@ export function createNoteReferences(host: HTMLElement, enabled: () => boolean) 
     view(view) {
       const controller = new AbortController()
       const options = { signal: controller.signal }
-      host.append(ui)
+      popupHost.append(ui)
       input.addEventListener('input', () => {
         if (session?.mode !== 'search') return
         session.keyword = input.value
@@ -463,5 +533,9 @@ export function createNoteReferences(host: HTMLElement, enabled: () => boolean) 
     },
   }))
 
-  return { plugin, close, openFromToolbar, active: () => !!session || !!reader }
+  function contains(target: EventTarget | null): boolean {
+    return target instanceof Node && ui.contains(target)
+  }
+
+  return { plugin, close, openFromToolbar, active: () => !!session || !!reader, contains }
 }
