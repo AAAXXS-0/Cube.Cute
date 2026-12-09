@@ -20,13 +20,14 @@
 | 掌握证据 | `id, target_node_ref, objective_id, record_ref, independence, demonstrated, assessment_md` | `independence` 为 `unaided/with_reference/with_hint`。`demonstrated` 取 `recall/execute/explain/transfer`。可以引用其他节点的独立表现。已有提示后的修订记录在反馈状态，`with_hint` 不增加掌握分。 |
 | 候选 | `id, graph_id, parent_candidate_id?, anchor_node_id?, based_on_refs, preparation, reason_md, source_refs, recommended, status` | `status` 为 `proposed/adopted/dismissed`。准备内容含标题、目标、引入、阅读步骤、知识点、活动；知识点带稳定 ID，采纳后沿用到正式节点。被采纳时可返回对应正式 `node_id`。未采纳候选在 Obsidian 导出时不生成 `.md` 文件。 |
 | 里程碑 | `id, graph_id, revision, outcome, status, evidence_refs` | `status` 为 `active/achieved`。阶段产出可链接当时的实际作品和记录。Teacher 凭作品建议已达成，用户确认后可由 `teacher/milestone_next` 立下一项并备下一批候选。 |
-| 同步状态 | `focus, preferences, ready_routes, recent_jobs` | 只有一个当前焦点。浏览位置由网页独立维护。`preferences` 含 `proactive_level`（`quiet/balanced/active`，默认 `balanced`）、`visual_preference`（`none/diagrams/interactive`，默认 `none`）和可选 `visual_style`。多个标签页从 API 读最新的焦点、版本和自测锁。 |
+| 黑板画布 | `node_id, cards_revision, strokes_revision, cards[], connectors[], strokes[], floating_scratchpad?, last_distilled_at?, last_distilled_revisions?` | 一节点一黑板。`cards[]` 含 `id, card_no (#1/#2...), kind (text/markdown/excerpt/image/scratchpad/visual_aid), record_ref?, source_ref?, x, y, width, height, z_index, content_md?, asset_ref?, revision`；`connectors[]` 含 `id, from_card_id, to_card_id, label?`；`strokes[]` 为矢量自由笔迹，独立维护 `strokes_revision` 供 Harness 零成本判断画笔/图案层是否变化。`floating_scratchpad` 为浮动演算纸，可收起、清空或钉为 `scratchpad` 卡片。见[黑板工作台设计稿](../design/workbench-blackboard-draft.md)。 |
+| 同步状态 | `focus, preferences, ready_routes, recent_jobs` | 只有一个当前焦点。浏览位置由网页独立维护。`preferences` 含 `proactive_level`（`quiet/balanced/active`，默认 `balanced`）、`board_hint_mode`（`sticky/sidebar`，默认 `sticky` 便利贴）、`auto_distill_board`（布尔，默认 `true`）、`board_idle_distill_seconds`（默认 `300`）、`visual_preference`（`none/diagrams/interactive`，默认 `none`）和可选 `visual_style`。多个标签页从 API 读最新的焦点、版本和自测锁。 |
 
 路线成员资格由发布的路线记录决定。一个过去从候选采纳的节点可以同时是教材路线成员。应用用成员资格、当前学习方式和支线关系共同决定主线或探索的推荐规则。
 
 ### 引用对象
 
-`Ref = { kind, id, revision, locator? }`。支持 `source/node/route/record/exam_item`。读取接口按版本命中原件或其冻结快照。已上传教材可同时展示带页定位的原文件和当时选用的摘录。网页来源保存 URL、取用时间、标题、相关摘录及可得的章节。精确版本缺失时返回明确原因。
+`Ref = { kind, id, revision, locator? }`。支持 `source/node/route/record/exam_item/board`。读取接口按版本命中原件或其冻结快照。已上传教材可同时展示带页定位的原文件和当时选用的摘录。网页来源保存 URL、取用时间、标题、相关摘录及可得的章节。`board` 引用可用 `locator.card_id` 或 `locator.region` 定位黑板快照中的卡片或圈选区域。精确版本缺失时返回明确原因。
 
 - PDF 页定位用 `locator.page`，从文件物理第一页算 1，另可附 `label` 或 `section` 供人阅读。Markdown、文本和网页用 `section`，提取时有行号可加 `line_start,line_end`。
 - 记录定位可用 `locator.quote` 和可选 `start,end`。若暂不做范围高亮，仍须打开该版正文并显示对应引文。模型产出的引用只能指向应用随本次请求提供或经本次工具读取登记的版本和范围。
@@ -60,19 +61,24 @@
 3. **单目标分级标签**：无有效证据 → `unassessed`（未评估）；$0 < S_{\text{obj}} < 0.60$ 或 `has_unresolved_gap` → `emerging`（初步掌握/存疑）；$0.60 \le S_{\text{obj}} < 0.85$ → `proficient`（基本掌握）；$S_{\text{obj}} \ge 0.85$ 且无未解决中/高级误解 → `mastered`（独立掌握）。
 4. **节点与路线汇总**：节点掌握度 = $\frac{\sum S_{\text{obj}}}{\text{节点总目标数}}$，并列返回 `assessed_count / total_count`；路线掌握度 = 该路线 `counted_node_ids` 下全部目标得分均值，并列返回 `assessed_count / total_count`，防止少测虚高。
 
-### 事件触发与三级省 Token 门控
+### 事件触发、黑板视觉喂送与三级省 Token 门控
 
-所有非用户显式点击发起的主动教学输出（邀请表达、主动核查、邀请过关题、里程碑达成建议、返回/另开树提醒、Keeper 关联）仅写入侧边轻量提示流，**禁止弹窗或抢占焦点**。
+所有非用户显式点击发起的主动教学输出（邀请表达、主动核查、邀请过关题、里程碑达成建议、返回/另开树提醒、Keeper 关联）绝不弹窗、不抢焦点：在 `board_hint_mode = "sticky"`（默认）下以便利贴/角标贴在黑板对应卡片旁，在 `"sidebar"`（纯净黑板）下仅写入右侧栏并在悬停/点击时高亮对应卡片。
 
-- **三级省 Token 门控（面向普通 `save`）**：① 本地零成本门控：停笔去抖 **60 秒**无新保存 + 距上次扫描新增或实质改写 **≥ 60 字**（或新增完整段落/公式块）+ 同节点扫描冷却 **≥ 3 分钟**（`active` 档位缩至 90 秒；`quiet` 档位关闭普通 `save` 扫描）；② 通过后才发起轻量路由 `teacher/workspace_scan`（可使用便宜快模型或复用提示前缀缓存），返回极短动作枚举；③ 仅命中具体动作时才执行对应完整操作。点「这段写完了」(`finish_expression`) 跳过冷却直接入队；用户主动发消息时在当轮回复内顺带评估邀请/提醒，不额外发扫描调用。
+- **三级省 Token 门控（面向普通 `save` / 卡片文本保存）**：① 本地零成本门控：停笔去抖 **60 秒**无新保存 + 距上次扫描新增或实质改写 **≥ 60 字**（或新增完整段落/公式块）+ 同节点扫描冷却 **≥ 3 分钟**（`active` 档位缩至 90 秒；`quiet` 档位关闭普通保存扫描）；② 通过后才发起轻量路由 `teacher/workspace_scan`（**只扫文字卡与 Markdown 卡正文，绝不截黑板图，0 视觉 token**），返回极短动作枚举；③ 仅命中具体动作时才执行对应完整操作。点「这段写完了」(`finish_expression`) 跳过冷却直接入队；用户主动发消息时在当轮回复内顺带评估邀请/提醒，不额外发扫描调用。
+- **Harness 黑板视觉增量喂送（Set-of-Mark 三件套）**：用户发起 `POST /teacher/messages` 时，Harness 比对黑板的 `strokes_revision`（及图片卡版本）与上次喂给 Teacher 的快照版本：
+  - **画笔/图片层无变化且无套索圈选**：只附最新纯文本卡片与连线结构清单（**0 视觉 token**）。
+  - **有变化或带 `board_selection` 套索圈选**：打包三件套随请求塞给 Teacher：① 纯文本卡片结构清单（含 `#1/#2/...` 编号、方位与连线）；② 截图前临时在每张卡片左上角叠印 `#1/#2/...` 水印（用户界面不可见）的局部/总览图（套索圈选仅截圈选区；未圈选但有局部涂改仅截最近改动区；全局提问附带编号整板缩略图）；③ 若浮动演算纸打开且非空，一并打包附入。
+- **Keeper 透明玻璃房与自动收黑板**：全应用无 Keeper 聊天接口，用户向 Keeper 交代任务或纠错一律通过 Teacher 对话转达（`keeper_delegations[]`）。`keeper/distill_board` 在手动点击、停笔 **5 分钟**有实质改动、或离开/标记完成节点且黑板自上次整理后有改动时运行（无改动则跳过，0 token），提炼干净 Markdown 记录入库并保留黑板原样。
 
 | 触发事件 | 触发操作 | 执行方式 |
 | --- | --- | --- |
-| 进入主线节点 | 无模型调用 | 直接展示静态 `reading.intro_md` 与出处 |
-| 用户发消息（`ask/check/practice/suggest_next/visualize`） | 对应 `teacher/*` + 并行 `keeper/find_related` | 主答复走任务，Keeper 异步不阻塞 |
-| 点击「这段写完了」（`finish_expression`） | `teacher/check`（或多段未核查时 `teacher/pick_expression`） | 立即入队，侧边呈现 |
-| 普通 `save` 通过三级门控 | `teacher/workspace_scan` → 按需路由 `check / invite / milestone_next` | 静默异步，不打断输入 |
-| 核查出现 `error / misunderstanding` | `keeper/find_recurring_misconception`；中/高级另触发 `keeper/trace_impact` | 异步写入记忆分析区 |
+| 进入主线节点 | 无模型调用 | 直接展示静态 `reading.intro_md`、出处与节点黑板 |
+| 用户发消息（`ask/check/practice/suggest_next/visualize`） | 对应 `teacher/*`（按需附带 Set-of-Mark 黑板三件套）+ 并行 `keeper/find_related` | 主答复走任务，Keeper 异步不阻塞；含转达指令时派发 `keeper_delegations` |
+| 点击「这段写完了」（`finish_expression`） | `teacher/check`（或多段未核查时 `teacher/pick_expression`） | 立即入队，按 `board_hint_mode` 呈现 |
+| 普通 `save` / 卡片文本更新通过三级门控 | `teacher/workspace_scan`（仅文字卡，0 视觉 token）→ 按需路由 | 静默异步，不打断书写与画图 |
+| 手动点「整理成笔记」、或开启自动收且停笔 5 分钟/离开/完成节点时黑板有改动 | `keeper/distill_board` | 后台异步提炼干净记录，不擦除黑板；无改动跳过 |
+| 核查出现 `error / misunderstanding` | `keeper/find_recurring_misconception`；中/高级另触发 `keeper/trace_impact` | 异步写入记忆分析区并在 Keeper 看板更新动态 |
 | 支线返回 | `resume_branch`（含内部 `branch_summary`）+ 存在跨分支同概念说法时 `keeper/find_conflict` | 先恢复焦点，续学异步 |
 | 支线深度 ≥ 2 层或连续推进 ≥ 3 节点 | `ask` 或 `workspace_scan` 内输出提醒建议 | 非阻塞提示返回或另开学习树 |
 | `keeper/find_related` 产出提示且当轮主答复完成 | `teacher/review_related` | 异步复核，必要时撤回并附 `correction_md` |
@@ -104,7 +110,10 @@
 | 方法及路径 | 输入要点 | `data` 要点 |
 | --- | --- | --- |
 | GET `/workspace` | 可选查询 `graph_id, node_id` 表示浏览 | `focus, preferences, graphs, graph?, node?, routes, jobs, candidates, milestones, completions, route_progress, mastery_summary`。带浏览参数时追加该节点及其学习材料索引与图示记录。导入草稿只返回任务状态。每条进度有 `route_id, completed_count, counted_count, mastery_score, assessed_count, total_objective_count`。 |
-| PATCH `/preferences` | `proactive_level?, visual_preference?, visual_style?` | 更新后的学习者偏好（主动扫描档位 `quiet/balanced/active`、图示偏好 `none/diagrams/interactive`、风格偏好）。 |
+| PATCH `/preferences` | `proactive_level?, board_hint_mode?, auto_distill_board?, board_idle_distill_seconds?, visual_preference?, visual_style?` | 更新后的学习者偏好（主动扫描档位、便利贴/纯净黑板模式、自动收黑板开关与停笔秒数、图示偏好与风格）。 |
+| GET `/nodes/:id/board` / PUT `/nodes/:id/board` | PUT 传 `cards?, connectors?, strokes?, floating_scratchpad?, expected_cards_revision?, expected_strokes_revision?` | 节点专属黑板状态与最新 `cards_revision, strokes_revision`。文字/Markdown 卡变动经三级门控可附带后台扫描 `job_id`；画笔变动不触发主动扫描。 |
+| POST `/nodes/:id/board/distill` | 可选 `force?` | 202 与 `keeper/distill_board` 后台整理任务（或当黑板相对上次整理无改动且非 `force` 时返回 `skipped: true`）。 |
+| GET `/graphs/:id/keeper/activity` | 可选 `cursor, limit` | Keeper 透明玻璃房实时工作动态流（通俗人话状态文案、任务阶段、关联结果引用与轻量状态操作入口；**无 Keeper 聊天发送接口**）。 |
 | POST `/graphs` | `mode, title, goal, origin_ref?` | 新图和下一步。可重复回到稍后继续填写的图。 |
 | POST `/graphs/:id/sources` | multipart `file` 或 JSON `{ kind: "url"\|"raw_text"\|"chat_log", url?, title?, body_md? }`，可选 `purpose` 为 `textbook/assessment/supplement/records` | `source_ref` 与解析状态（`records` 与补充资料同时入队 `keeper/normalize_records` 后台整理，不进主线编排）。每份资料独立提交，按内容指纹幂等。 |
 | POST `/graphs/:id/intake` | `source_refs, goal?, intent?, days_available?, assessment_md?` | 202 或同步返回一次性导入问项任务（运行 `teacher/plan_intake`），产出 `questions[], options[], summary_md`。问项只影响编排输入，不产生学习记录，不改已有图。 |
@@ -117,7 +126,7 @@
 | POST `/graphs/:id/merges` | `record_refs, target_node_id?, new_title?`，指定一种去向 | 整理任务及目标。结果含 `summary_ref` 和用于阅读的原始引用。 |
 | PUT `/nodes/:id/completion` | `completed` | 节点的完成标记和受影响的路线计数。 |
 | POST `/nodes/:id/records` / PATCH `/records/:id` | `kind, body_md, refs, action, expected_focus_revision`。更新带 `base_revision`。`action` 为 `save_draft/save/finish_expression` | 当前版本 `record_ref`，`finish_expression` 立即触发核查，`save` 经三级省 Token 门控可附带后台扫描 `job_id`。 |
-| POST `/teacher/messages` | `message_md, expected_focus_revision, refs, intent?, visual_style?`。意图可为 `ask/check/practice/suggest_next/visualize` | 提问 `record_ref`，答复 `job_id`。最终由任务回教学记录、引用及可用的反馈、图示或建议。`intent` 可帮助路由，实际教学策略由 teacher 决定。 |
+| POST `/teacher/messages` | `message_md, expected_focus_revision, refs, intent?, visual_style?, board_selection?`。意图可为 `ask/check/practice/suggest_next/visualize`；`board_selection` 可带套索区域 `region`、选中 `card_ids[]`、是否附带浮动演算纸与局部截图附件 | 提问 `record_ref`，答复 `job_id`。后端按 `strokes_revision` 差量决定是否附带 Set-of-Mark 黑板视觉三件套；最终由任务回教学记录、引用、反馈、图示、建议及可选的 `keeper_delegations`。 |
 | GET `/nodes/:id/records` | 可选 `cursor, include_internal?` | 分页的教学、活动、图示及记录索引（默认排除 `visibility: "internal"` 的 `branch_summary`），含证据、合并和支线返回事件链接。 |
 | GET `/graphs/:id/mastery` | 可选 `node_id` | 按节点与目标返回掌握度得分、分级标签（`unassessed/emerging/proficient/mastered`）、`assessed_count/total_count`、`has_unresolved_gap` 及逐条掌握证据链接。 |
 | GET `/refs` | `kind,id,revision`，定位参数按引用类型 | 该版本的内容、可用定位及附件入口。阅卷和开考规则对全部读取路径生效。 |
@@ -177,14 +186,15 @@ Teacher 与 keeper 共用资料检索、原文读取、学习状态查询和关�
 
 | 业务场景 | `role/operation` | 模型输出并由应用核对 |
 | --- | --- | --- |
-| 普通问答与核查 | `teacher/ask`、`teacher/check`、`teacher/practice`、`teacher/suggest_next` | `reply_md, used_refs, feedback, resolves_feedback_refs?, clarification_options?, evidence, suggestions`。可无核查或证据。反馈项给 `target_record_ref, category, severity, anchor_quote, hint_md, explanation_md?, refs`；复核用户修订时通过 `resolves_feedback_refs[]` 按单条反馈独立标已修正。面对模糊口语直觉时可返回 `clarification_options[]`（2–3 个顺着用户思路的精确理解候选）先澄清再评估。证据只指真实表现和存在的目标。应用写入后，任务返回 `record_ref, used_refs, feedback_refs, resolved_feedback_refs, evidence_ids, suggestion_ids`。 |
-| 工作台主动扫描 | `teacher/workspace_scan` | `decision, target_record_ref?, reason_md, prompt_md?`。`decision` 取 `none / invite_expression / check_expression / invite_practice / suggest_milestone_achieved / suggest_new_tree / remind_return`。由三级门控触发的极轻决策，决定本轮静默跳过还是推送非打断提示/路由完整核查。 |
+| 普通问答与核查 | `teacher/ask`、`teacher/check`、`teacher/practice`、`teacher/suggest_next` | `reply_md, used_refs, feedback, resolves_feedback_refs?, clarification_options?, evidence, suggestions, keeper_delegations?`。可无核查或证据。反馈项给 `target_record_ref, target_card_id?, category, severity, anchor_quote, hint_md, explanation_md?, refs`；复核用户修订时通过 `resolves_feedback_refs[]` 按单条反馈独立标已修正。面对模糊口语直觉时可返回 `clarification_options[]`（2–3 个顺着用户思路的精确理解候选）先澄清再评估。当用户通过 Teacher 向 Keeper 交代整理/合并/屏蔽关联等指令时输出 `keeper_delegations[]`（每项含 `action, target_refs?, instruction_md`），由后端转交 Keeper 执行。证据只指真实表现和存在的目标。应用写入后，任务返回 `record_ref, used_refs, feedback_refs, resolved_feedback_refs, evidence_ids, suggestion_ids, delegated_job_ids`。 |
+| 工作台主动扫描 | `teacher/workspace_scan` | `decision, target_record_ref?, target_card_id?, reason_md, prompt_md?`。`decision` 取 `none / invite_expression / check_expression / invite_practice / suggest_milestone_achieved / suggest_new_tree / remind_return`。由三级门控触发的极轻决策，**仅消费文字卡与 Markdown 卡文本（0 视觉 token）**，决定本轮静默跳过还是推送非打断提示/路由完整核查。 |
 | 主动挑选待核查内容 | `teacher/pick_expression` | `record_ref, reason_md`。`record_ref` 必填，且须是本次 `list_pending_expressions` 给出的候选（含未核查的 `finish_expression` 与通过门控的普通 `save`，排除草稿与已核查版本）。应用核对归属后按核查流程处理。挑不出合适内容时返回失败包并写清原因，应用按「本轮不核查」处理，不产生反馈。 |
 | 关联与回看 | `keeper/find_related`、`teacher/review_related` | `find_related` 输出 `target_node_ref, knowledge_point_id?, relation_kind, reason_md, source_refs`（`prerequisite/shared_concept/analogy/related`），应用补提示 ID 与状态。`review_related` 按提示 ID 提出撤回判定与可选的 `correction_md`（用户已打开且可能被误导时必填），应用校验当时的节点和出处。 |
 | 重复误解 | `keeper/find_recurring_misconception` | `concept_md, occurrences[]`。每条含 `record_ref, node_ref, feedback_ref?, category, severity, anchor_quote, resolved, corrected_by_ref?`。同一误解在不同时间、不同节点的证据链。是否影响当前教学由 teacher 判断，应用保存证据链并开放查询接口。 |
 | 跨分支冲突 | `keeper/find_conflict` | `concept_md, statements[]`。每条含 `record_ref, node_ref, branch_origin_ref?, excerpt_md, applicable_condition_md?`。指出两条说法冲突及各自适用条件，不替用户裁定哪条对。 |
 | 误解影响面 | `keeper/trace_impact` | `misconception_ref, affected[]`。每条含 `node_ref, knowledge_point_id?, relation_kind, reason_md, record_refs`。由新发现的中/高级误解反查可能受影响的旧内容，由用户选择是否回看。不自动改掌握度，不强制重学。 |
 | 资料整理 | `keeper/normalize_records` | `records[], knowledge_points[], relations[], issues`。字段和约束见[资料整理与知识点入库](../design/record-normalization-draft.md)。应用校验来源版本、知识点去重和合并归属后落库。 |
+| 收黑板整理 | `keeper/distill_board` | `records[], knowledge_points[], relations[], summary_note_md, issues`。从节点黑板的卡片、连线与手写推导快照中提炼干净的 `note/explanation` 记录入库（带指向对应黑板版本快照的 `board` 引用），**不修改或擦除黑板本身**，并在 Keeper 透明玻璃房输出通俗人话动态摘要。 |
 | 导入问项 | `teacher/plan_intake` | `questions[], options[], summary_md`。一次性问卷：每条问题含 `id, question_md, reason_md`；每个推荐选项含 `id, title_md, reason_md, focus_md, defer_md`，说明优先学什么、暂缓什么。用户可跳过、改写或自己写。问项只影响编排输入，不产生学习记录，也不改已有图。 |
 | 目标与限时候选 | `teacher/goal`、`teacher/limited`、`teacher/textbook_supplement` | `goal` 输出 `milestone, candidates, source_catalog`。`limited`（无教材目标入口限时规划）遵守 7 天门槛：`days_available >= 7` 输出限时 `milestone, candidates, source_catalog`；`< 7` 输出 `study_checklist`（`items[], note_md`）。`textbook_supplement` 用于补查教材/公开资料。来源须可核对，待核实材料显式标明。 |
 | 里程碑达成与推进 | `teacher/milestone_next` | `achieved_suggestion?, next_milestone, candidates, source_catalog`。用于无主线学习多轮闭环：凭已有独立成果建议当前里程碑达成，或在用户确认达成后拟定下一个可观察里程碑并提前备好下一批连续候选。 |
@@ -203,13 +213,14 @@ Teacher 与 keeper 共用资料检索、原文读取、学习状态查询和关�
 
 | `role/operation` | 请求必须带的上下文 |
 | --- | --- |
-| `teacher/ask`、`check`、`practice`、`suggest_next` | 焦点节点版本及其 `objectives`、`knowledge_points`；当前问题或被核查的记录版本；该节点未解决反馈摘要（供逐条标 `resolves_feedback_refs`）；用户点名引用的原文；当前支线深度与连续节点数（在支线时）；本次可引用的资料范围。 |
-| `teacher/workspace_scan` | 焦点节点版本、学习目标与掌握状态摘要；本次触发门控的记录增量 diff；最近对话与提示冷却摘要；当前支线深度/里程碑状态。 |
+| `teacher/ask`、`check`、`practice`、`suggest_next` | 焦点节点版本及其 `objectives`、`knowledge_points`；当前问题或被核查的记录版本；该节点未解决反馈摘要（供逐条标 `resolves_feedback_refs`）；用户点名引用的原文；黑板结构清单（及当画笔/图片层相对上次变化或带套索圈选时，由 Harness 打包的 Set-of-Mark 带编号水印截图与非空浮动演算纸）；当前支线深度与连续节点数（在支线时）；本次可引用的资料范围。 |
+| `teacher/workspace_scan` | 焦点节点版本、学习目标与掌握状态摘要；本次触发门控的文字/Markdown 卡片增量 diff（**不附黑板截图**）；最近对话与提示冷却摘要；当前支线深度/里程碑状态。 |
 | `teacher/pick_expression` | 焦点节点版本与本节点目标；该节点已保存未核查的表达由 `list_pending_expressions` 取，不预置。 |
 | `keeper/find_related`、`teacher/review_related` | 焦点节点版本与知识点；当前问题；本图与跨图已有关系摘要；已出现的提示 ID 与状态（`review_related` 另附被复核提示创建时的上下文快照）。 |
 | `keeper/find_recurring_misconception`、`find_conflict` | 当前概念或误解的描述；焦点节点与相关分支的来源；已有反馈摘要。 |
 | `keeper/trace_impact` | 新发现中/高级误解的反馈引用；受影响范围候选（相关知识点与旧节点）。 |
 | `keeper/normalize_records` | 抽取后的段落（带来源版本和定位）；本图已有记录摘要、已有知识点列表、已有关系摘要；可选整理意图。 |
+| `keeper/distill_board` | 节点目标与知识点；本次黑板快照（`cards_revision, strokes_revision`、卡片正文、连线与变化的手写/图片区域截图）；上次整理后的变更范围；本节点已有记录与知识点摘要。 |
 | `teacher/plan_intake` | 已上传材料的来源引用与目录范围；用户已给出的目标、期限和考核资料；本次要问清的事项清单。 |
 | `teacher/goal`、`limited`、`textbook_supplement` | 学习目标、可用天数（`limited` 必填）、已有里程碑、已采纳候选、可用来源目录。 |
 | `teacher/milestone_next` | 学习目标、当前里程碑、已采纳与已完成节点、可关联的独立作品/证据引用、可用来源目录。 |

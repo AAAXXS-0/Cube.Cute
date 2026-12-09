@@ -52,7 +52,8 @@
 
 ### 主动扫描、核查、模糊澄清与图示
 
-- 实现轻量路由 `teacher/workspace_scan`（供普通 `save` 过三级省 Token 门控后调用）：根据增量 diff、节点目标与掌握状态快速输出动作枚举（`none / invite_expression / check_expression / invite_practice / suggest_milestone_achieved / suggest_new_tree / remind_return`），避免无意义的全文重复审查。发现用户基本理解当前节点知识点时，路由至邀请试做过关题。
+- 实现轻量路由 `teacher/workspace_scan`（供普通 `save` / 卡片文本更新过三级省 Token 门控后调用）：**仅消费文字卡与 Markdown 卡增量 diff（不看黑板截图，0 视觉 token）**，快速输出动作枚举（`none / invite_expression / check_expression / invite_practice / suggest_milestone_achieved / suggest_new_tree / remind_return`），并可带 `target_card_id` 供黑板便利贴或侧栏高亮定位。发现用户基本理解当前节点知识点时，路由至邀请试做过关题。
+- 在 `teacher/ask`、`check`、`practice` 中消费 Harness 递交的**黑板三件套**（`#1/#2` 卡片结构清单 + Set-of-Mark 带编号水印局部/总览截图 + 浮动演算纸）：回复与反馈引用具体卡片时用清晰的卡片编号/标题并填 `target_card_id`，便于黑板便利贴精准附着。同时支持**代为转达 Keeper 指令**：用户要求整理合并、屏蔽某类关联、查旧错题等时，输出 `keeper_delegations[]`（`action, target_refs?, instruction_md`），用自然语言告知用户已转交处理，不让用户直接与 Keeper 对话。
 - 主线阅读后或聊了几轮未见想法时可邀请用户用自己的话说明一个关键点。优先利用已有表达。**允许模糊口语直觉**（例如带有「懂我意思？」的未成型表达）：teacher 不直接判错，而是先给出 2–3 种顺着用户直觉拆出的精确理解候选（`clarification_options`），等用户确认后再评估正误并给标准表述。
 - 只接收完成的一段（`finish_expression`）、通过门控的普通 `save` 和用户明确指定的版本进行核查。核查时尽量覆盖条件、结论、概念和推导步骤，可同时返回多类问题。反馈给引文、等级（`low/medium/high`）、简短提示和按需展开的内容，解释深度受用户水平与本节点目标约束。复核用户修订后的新版本时，通过 `resolves_feedback_refs[]` **按单条反馈**独立标已修正，不把未改对的其余条目一并收起。
 - 条件不足、题面歧义或证据不足以判断时用 `insufficient_basis`，写清还缺什么条件或哪一步无法判断。不为了给出结论而硬判成补充、偏差或错误。局部看似错误的句子可能是反证法的临时假设，宁可说判断不了。
@@ -73,10 +74,11 @@
 - Teacher 核查出关键误解后，Keeper 反查它可能影响过哪些旧内容，输出可回看的旧节点和记录。由用户选择是否回看，不自动改掌握度，不强制重学。
 - 三个操作都用 `search_learner_statements`、`list_relations` 和 `read_reference`：召回给候选，关系给范围，原文给判断。不读原文就判断不了「这次和以前是不是同一个误解」。是否影响当前教学由 teacher 判断，应用只保存证据。
 
-### 资料整理
+### 资料整理与收黑板
 
-Keeper 负责把用户提交的各种格式资料整理成统一 Markdown 记录入库，见[资料整理与知识点入库](../design/record-normalization-draft.md)。结构化与规范化、去重与合并、知识点提取与对齐、关系候选、标出存疑位置都由 keeper 判断；格式转换、定位、原件保存和落库由应用后端做。
+Keeper 负责把用户提交的各种格式资料整理成统一 Markdown 记录入库（`keeper/normalize_records`，见[资料整理与知识点入库](../design/record-normalization-draft.md)），并负责**收黑板整理**（`keeper/distill_board`，见[黑板工作台设计稿](../design/workbench-blackboard-draft.md)）：把节点黑板上有效的卡片、公式和手写推导提炼成干净的 `note/explanation` 记录入库、对齐知识点与关系候选，同时输出面向普通用户的通俗动态摘要 `summary_note_md`（供右侧 Keeper 透明玻璃房展示）。结构化与规范化、去重与合并、知识点提取与对齐、关系候选、标出存疑位置都由 keeper 判断；格式转换、定位、原件与黑板快照保存和落库由应用后端做。
 
+- 收黑板只提炼有效学习内容（过滤划掉的废步骤与杂乱涂鸦），**绝不擦除或改写黑板原貌**，产出记录通过 `board` 引用指回对应黑板快照。
 - 整理只合并讲同一件事的记录，合并后双方来源都保留。相关但不相同的内容不合并。
 - 知识点去重按语义，不按标题字符串。判不准时保留两条并在 `issues` 里说明。
 - 整理不改写用户原文的意思。发现原文有错时在 `issues` 里指出，不在正文里改。

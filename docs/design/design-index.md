@@ -11,6 +11,7 @@
 | 路线、分支及合并 | [路线与 merge](path-and-merge-draft.md) | 推荐顺序、必要前置、返回原处、手动整理、原图增加教材。 |
 | 上下文和长期记录 | [Teacher、Keeper 与检索](teacher-keeper-retrieval-draft.md) | 单焦点、引用、检索时机、提示撤回、长期保存和版本。 |
 | 资料整理与知识点入库 | [资料整理与知识点入库](record-normalization-draft.md) | 异构资料规范化成统一 Markdown 记录、去重与合并、知识点对齐、关系候选。 |
+| 黑板工作台与 Keeper 看板 | [黑板工作台与 Keeper 透明玻璃房](workbench-blackboard-draft.md) | 一节点一黑板、卡片/自由画笔/浮动演算纸、Set-of-Mark 喂图、便利贴/纯净切换、Keeper 只看状态不聊天由 Teacher 传话。 |
 | 教学工具接口 | [Teacher 与 Keeper 的工具契约](../development/06-agent-tools.md) | 个人记录搜索、精确版本读取、公开资料搜索与核对。 |
 | 检查怎样支持后续学习 | [反馈与节点学习](feedback-and-node-learning.md) | 人写完整后再核查，修正、独立表现与后续帮助的关系。 |
 

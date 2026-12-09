@@ -25,6 +25,7 @@
 | `node` | `ref, title, kind, objectives, knowledge_points, reading, activities, source_refs, prerequisite_edges`。 |
 | `route` | `ref, title, kind, node_ids, counted_node_ids, edges`。 |
 | `exam_item` | `ref, prompt_md, objective_ids, source_refs`。计时期间按本场锁定规则决定是否可读。 |
+| `board` | `ref, node_id, cards_revision, strokes_revision, cards[], connectors[], snapshot_summary_md`（按 `locator.card_id` 或 `region` 可只返回指定卡片/区域快照）。 |
 
 节点没有 `body_md`。要读节点内容用 `objectives`、`knowledge_points` 和 `activities`，不要期待正文。`objectives` 每项含 `id, text`；`knowledge_points` 每项含 `id, title, source_refs`；`activities` 每项含 `id, kind, objective_ids, prompt_md, source_refs`；`reading` 含 `intro_md, steps`。
 
@@ -77,7 +78,7 @@
 | 场景 | 首版接法 |
 | --- | --- |
 | 普通问答 | 应用先传当前问题、课内目标、焦点节点版本和用户点名材料。Teacher 按需用 `search_study_records`、`read_reference`、`get_learning_state`、`search_learner_statements`、`list_relations`、`get_focus_origin`。支线是否另开学习树按**学习目标是否长成独立大纲**判断，不在普通问答中为判定是否存在教材而联网搜索。 |
-| 工作台主动扫描 | `teacher/workspace_scan` 在普通 `save` 通过三级省 Token 门控后触发。优先用请求附带的增量 diff 与状态摘要做轻量路由，仅在必要时调 `get_learning_state`、`list_pending_expressions` 或 `get_focus_origin`，不重复全量读库。 |
+| 工作台主动扫描 | `teacher/workspace_scan` 在普通 `save` / 卡片文本更新通过三级省 Token 门控后触发。**只扫文字卡与 Markdown 卡正文（绝不截黑板图）**，优先用请求附带的增量 diff 与状态摘要做轻量路由，仅在必要时调 `get_learning_state`、`list_pending_expressions` 或 `get_focus_origin`，不重复全量读库。 |
 | 表达核查 | Teacher 用 `read_reference` 读被核查版本，用 `get_learning_state` 了解已有证据、未解决反馈（用于逐条标 `resolves_feedback_refs`）和水平，用 `search_learner_statements` 判断是否重复误解。保留被纠正原稿及对应反馈的版本。面对模糊口语直觉时先出澄清选项，不直接硬判。 |
 | 主动挑选待核查内容 | Teacher 用 `list_pending_expressions` 在已保存未核查表达（含 `finish_expression` 与过门控的普通 `save`）中挑选，再走核查流程。草稿不进入核查。 |
 | Keeper 关联 | Keeper 用 `search_study_records`、`search_learner_statements`、`list_relations` 独立查找并给出处，用 `read_reference` 读回命中条目的原文，确认实际内容、当时版本和是否已有纠正，用 `get_learning_state` 判断旧证据能解释什么。若 teacher 已引用同一资料，将关联去重。需要撤回时 teacher 用 `list_related_hints` 和 `read_hint` 按原任务快照复核并给理由（用户已打开且可能误导时附 `correction_md`）。正文答复可先返回。 |
@@ -92,6 +93,7 @@
 | 教材编排与支线续学 | `resume_branch` 直接消费原问题、支线原文和允许引用列表，并输出内部 `branch_summary`。`textbook_plan` 直接消费章节正文、资料目录与范围（并一并产出综合自测节点与题组）。两者的每个生成步骤都可按需调用工具补充依据，读到的来源按同一引用约定登记，不再依赖调用前预置快照。 |
 | 整理与合并 | 手动 merge 用 `read_reference` 读被选中的记录原文，用 `list_relations` 和 `get_learning_state` 判断汇总后的目标与已有关系。资料整理见[资料整理与知识点入库](../design/record-normalization-draft.md)。 |
 | 资料整理 | Keeper 用 `read_reference` 读各类来源的原文，用 `list_relations` 查已有关系，避免重复提出。抽取、规范化、去重合并、知识点对齐和存疑标注都由 keeper 判断；格式转换、定位、原件保存和落库由应用做。 |
+| 收黑板整理 | `keeper/distill_board` 读取本次黑板快照（`read_reference(kind="board")`）、已有记录摘要与 `list_relations`，把黑板上有用的卡片、公式与手写推导提炼成干净 Markdown 记录入库并对齐知识点，不擦除或改写黑板本身。 |
 | 计时自测 | 作答中的用户对话只走规则问答，应用对该任务禁用全部教学检索工具，需要时返回 `EXAM_LOCKED`。开考后后台自动按题面批量验题（用户报告题插队优先），交卷后的复盘恢复按需读取。 |
 | 考后复盘 | Teacher 用 `read_reference` 读正式答卷和试题版本，用 `get_learning_state` 看已有证据，用 `search_learner_statements` 找以前对同一概念的说法，用 `list_relations` 判断相关知识点。补练与答卷分开存。 |
 

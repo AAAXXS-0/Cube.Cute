@@ -7,8 +7,8 @@ B1–B6 同期进入开发。数据接口、两种入口的准备任务、教学
 ## B1 · 数据、焦点、版本与基础 API
 
 1. 建 API 进程、数据库连接、迁移和样例种子。建议按图与路线、会话与记录、准备任务、考试四个业务模块组织。提供本地启动和无外部凭据的样例装载命令。学习者身份从服务端会话确定，本地固定用户用于联调。
-2. 学习图、节点和路线用稳定 ID。知识点用稳定 ID，一个节点可有多个，跨节点、跨图可引用。跨图关系单独存储并挂在知识点上，与图内边分开。正文和关系用发布版本，记录保存不可变的可回查版本，增加 `visibility`（`public/internal`，`branch_summary` 存为 `internal`）与 `visual_aid` 记录类型。资料索引用来源及版本指向原文件、页、小节或 URL，源文件与抽取片段入持久化存储。当前焦点用每用户一行保存图、节点、断点、版本和锁；另持久化学习者偏好（`proactive_level`、`visual_preference`、`visual_style`）。节点完成、推进度与确定性掌握度按学习者当前的路线计算。
-3. 实现读工作台、偏好设置、按版本取引用、显式切焦、当前断点保存、写入已保存记录和嵌套支线（`parent_branch_id`）开支线与返回（默认回上一层，支持 `to_mainline: true` 直回主线）。写操作事务内校验预期焦点版本，必要时用行锁。幂等键的已处理结果和写入事件一起提交。恢复支线来源时带齐 checkpoint，当场产生可重取的续学任务，续学完成后同时落库内部 `branch_summary`。
+2. 学习图、节点和路线用稳定 ID。知识点用稳定 ID，一个节点可有多个，跨节点、跨图可引用。跨图关系单独存储并挂在知识点上，与图内边分开。正文和关系用发布版本，记录保存不可变的可回查版本，增加 `visibility`（`public/internal`，`branch_summary` 存为 `internal`）与 `visual_aid` 记录类型。**每个学习节点持久化一块专属黑板（`cards`, `connectors`, `strokes`, `floating_scratchpad`），分开维护 `cards_revision` 与 `strokes_revision` 及历史快照（支持 `kind: "board"` 引用回查）**。资料索引用来源及版本指向原文件、页、小节或 URL，源文件与抽取片段入持久化存储。当前焦点用每用户一行保存图、节点、断点、版本和锁；另持久化学习者偏好（`proactive_level`、`board_hint_mode`、`auto_distill_board`、`board_idle_distill_seconds`、`visual_preference`、`visual_style`）。节点完成、推进度与确定性掌握度按学习者当前的路线计算。
+3. 实现读工作台、偏好设置、黑板读写（`GET/PUT /nodes/:id/board`、`POST /nodes/:id/board/distill`）、Keeper 玻璃房动态流（`GET /graphs/:id/keeper/activity`，**不设 Keeper 聊天接口**）、按版本取引用、显式切焦、当前断点保存、写入已保存记录和嵌套支线（`parent_branch_id`）开支线与返回（默认回上一层，支持 `to_mainline: true` 直回主线）。写操作事务内校验预期焦点版本，必要时用行锁。幂等键的已处理结果和写入事件一起提交。恢复支线来源时带齐 checkpoint，当场产生可重取的续学任务，续学完成后同时落库内部 `branch_summary`。
 4. 请求进入服务端时存焦点版本、节点版本、当时的提问和引用的原始记录版本。异步任务完成后按这些值写回。只在新焦点仍符合事先条件时允许带有切焦决定的动作。Teacher 可给推荐或核查结果，正式状态由应用校验。
 5. 提供 `mock` 和可配置真实模型的共用调用入口。按配套样例联调教材编排、支线返回及其他教学任务。应用核对输入、输出和引用版本后写入结果。执行器与工具接入见 B6 和[教学执行器与工具接入](08-teaching-executor.md)，平台接入暂缓。
 
@@ -34,7 +34,8 @@ B1–B6 同期进入开发。数据接口、两种入口的准备任务、教学
 
 - 按[工具契约](06-agent-tools.md)实现全部工具处理器：资料与原文、学习状态与证据、关系与提示、焦点与待办四组共十二个。把任务的学习者、焦点和考试状态传给应用处理器。工具在所有教学步骤可用，包括教材编排的分节分析和全局编排。用现有版本读取和来源存储登记本次引用，用 `tool_cases` 联调无命中、失效版本、跨图可见性、学习状态、提示撤回和考试限制；这六项都在共用样例里，教学包的扩展用例不重复。
 - 检索召回首版即提供语义检索，关键词只作补充。用户换一种说法时关键词会漏掉，跨课程关联依赖语义召回。关系类型、前置方向、概念是否等价由模型读原文判断，不由相似分数决定，检索服务可替换。
-- 实现[共用契约](01-contract.md#事件触发与三级省-token-门控)中的**事件触发调度器与三级省 Token 门控**：进入主线节点直接返回静态 `reading.intro_md` 不调模型；`finish_expression` 立即入队核查；普通 `save` 经本地 60 秒停笔去抖 + ≥ 60 字/完整块增量 + 同节点 3 分钟冷却（`active` 90 秒，`quiet` 关闭）后才调轻量 `teacher/workspace_scan` 路由决策。对话消息在同轮捎带评估邀请与支线深度/长度提醒（深度 ≥ 2 或连续 ≥ 3 节点）。
+- 实现[共用契约](01-contract.md#事件触发黑板视觉喂送与三级省-token-门控)中的**事件触发调度器、黑板视觉喂送与三级省 Token 门控**：进入主线节点直接返回静态 `reading.intro_md` 与节点黑板，不调模型；`finish_expression` 立即入队核查；普通 `save` / 卡片文本保存经本地 60 秒停笔去抖 + ≥ 60 字/完整块增量 + 同节点 3 分钟冷却（`active` 90 秒，`quiet` 关闭）后才调轻量 `teacher/workspace_scan`（**仅文字卡，绝不截黑板图**）。用户发消息（`POST /teacher/messages`）时，比对黑板 `strokes_revision`（及图片卡版本）与上次喂给 Teacher 的快照：无变化且无套索圈选则仅传纯文本结构清单（0 视觉 token）；有变化或带 `board_selection` 套索圈选时打包「① `#1/#2` 卡片与连线结构清单 + ② 带临时编号水印的局部/总览截图 + ③ 非空浮动演算纸」喂给 Teacher。对话消息同轮捎带评估邀请与支线深度/长度提醒（深度 ≥ 2 或连续 ≥ 3 节点）。
+- 实现 **Keeper 自动/手动收黑板（`keeper/distill_board`）与 Teacher 转达派发器**：支持手动 `POST /nodes/:id/board/distill`，并在 `auto_distill_board = true` 时按「停笔 5 分钟有实质改动」或「离开/标记完成节点且黑板自上次整理后有改动」自动入队（无改动直接跳过，0 token），落库干净 `note/explanation` 记录与 `board` 快照引用，不擦除黑板。当 Teacher 输出 `keeper_delegations[]` 时校验归属并异步派发给 Keeper 执行，所有 Keeper 任务进度实时写入 `GET /graphs/:id/keeper/activity` 供前端透明玻璃房以通俗人话展示。
 - 给 teacher 组装窄上下文。优先当前目标及节点版本、未解决反馈摘要、当前问题或提交记录、在场显式引用、最近相关事件（含内部 `branch_summary`）和可回查的旧证据。允许按问题检索应用里明确相关的条目，检索服务可替换。
 - Keeper 独立找历史资料与跨图相关记录。可与 teacher 的任务并行，迟到的提示追加到所捕获的节点。保留关系理由、引用版本、产生时的焦点版本、可见状态、`correction_md?` 以及**产生该提示时的任务快照**，`read_hint` 靠它按当时的学习位置复核。Teacher 回应后可申请撤回不合适的提示（用户已打开且可能误导时带 `correction_md`），应用验证归属与目标提示后做状态变化。提示呈现不依赖两个模型顺次对话。
 - 重复误解（`find_recurring_misconception`）、跨分支冲突（`find_conflict`）和误解影响面（`trace_impact`，仅在出现中/高级误解时异步触发）三个 keeper 操作各自落库为可回查的证据链，并通过 `GET /graphs/:id/memory/misconceptions`、`/conflicts`、`/impacts` 提供查询与关闭接口。三者都不自动改掌握度、完成标记或路线。
