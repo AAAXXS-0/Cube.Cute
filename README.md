@@ -7,8 +7,9 @@
 | 前端 | [前端开发交接](docs/roles/frontend.md) |
 | 应用后端 | [应用后端开发交接](docs/roles/backend.md) |
 | 产品与教学 | [产品与教学开发交接](docs/roles/teaching.md) |
+| Markdown 编辑器组件 | [Markdown 编辑器组件开发交接](docs/roles/editor.md)（`markdown-editor` 分支） |
 
-[开发进度](docs/development/07-progress.md) · [共用契约](docs/development/01-contract.md) · [完整验收](docs/development/05-acceptance.md) · [教学执行器与工具接入](docs/development/08-teaching-executor.md) · [设计索引](docs/design/design-index.md) · [AgentArts 部署说明（暂缓）](platform/agentarts-deployment.md)
+[开发进度](docs/development/07-progress.md) · [共用契约](docs/development/01-contract.md) · [完整验收](docs/development/05-acceptance.md) · [教学执行器与工具接入](docs/development/08-teaching-executor.md) · [Markdown 编辑器组件契约](docs/development/09-markdown-editor.md) · [设计索引](docs/design/design-index.md) · [AgentArts 部署说明（暂缓）](platform/agentarts-deployment.md)
 
 文档和进度更新提交到 `docs`。实现、测试和运行所需的样例提交到对应代码分支。联调数据变更时，两边各更新自己的样例快照，并标注同一个契约版本。
 

@@ -113,6 +113,7 @@
 | PATCH `/preferences` | `proactive_level?, board_hint_mode?, auto_distill_board?, board_idle_distill_seconds?, visual_preference?, visual_style?` | 更新后的学习者偏好（主动扫描档位、便利贴/纯净黑板模式、自动收黑板开关与停笔秒数、图示偏好与风格）。 |
 | GET `/nodes/:id/board` / PUT `/nodes/:id/board` | PUT 传 `cards?, connectors?, strokes?, floating_scratchpad?, expected_cards_revision?, expected_strokes_revision?` | 节点专属黑板状态与最新 `cards_revision, strokes_revision`。文字/Markdown 卡变动经三级门控可附带后台扫描 `job_id`；画笔变动不触发主动扫描。 |
 | POST `/nodes/:id/board/distill` | 可选 `force?` | 202 与 `keeper/distill_board` 后台整理任务（或当黑板相对上次整理无改动且非 `force` 时返回 `skipped: true`）。 |
+| POST `/editor/assist` | `{ action: "format"\|"diagram", markdown?, description? }`（可选薄代理，供嵌入的 `study-markdown-editor` 调用；详见[09 编辑器契约](09-markdown-editor.md)） | `{ result: string \| null }`。持有自测锁时一律返回 `409 EXAM_LOCKED`；不支持内容/推导续写。 |
 | GET `/graphs/:id/keeper/activity` | 可选 `cursor, limit` | Keeper 透明玻璃房实时工作动态流（通俗人话状态文案、任务阶段、关联结果引用与轻量状态操作入口；**无 Keeper 聊天发送接口**）。 |
 | POST `/graphs` | `mode, title, goal, origin_ref?` | 新图和下一步。可重复回到稍后继续填写的图。 |
 | POST `/graphs/:id/sources` | multipart `file` 或 JSON `{ kind: "url"\|"raw_text"\|"chat_log", url?, title?, body_md? }`，可选 `purpose` 为 `textbook/assessment/supplement/records` | `source_ref` 与解析状态（`records` 与补充资料同时入队 `keeper/normalize_records` 后台整理，不进主线编排）。每份资料独立提交，按内容指纹幂等。 |
