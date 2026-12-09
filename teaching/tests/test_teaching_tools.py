@@ -40,6 +40,11 @@ class TeachingTools(unittest.TestCase):
                              ["search_learner_statements", "list_relations", "read_reference"])
         self.assertEqual([tool["name"] for tool in teaching_config("keeper", "normalize_records")["tools"]],
                          ["read_reference", "list_relations"])
+        self.assertEqual([tool["name"] for tool in teaching_config("keeper", "distill_board")["tools"]],
+                         ["read_reference", "list_relations"])
+        distill = teaching_config("keeper", "distill_board")["system_prompt"]
+        self.assertIn("操作为 distill_board", distill)
+        self.assertIn("summary_note_md", distill)
         self.assertEqual([tool["name"] for tool in teaching_config("teacher", "exam_review")["tools"]],
                          ["read_reference", "get_learning_state", "search_learner_statements", "list_relations"])
         textbook = [tool["name"] for tool in teaching_config("teacher", "textbook_draft")["tools"]]

@@ -139,6 +139,33 @@
         }
       ],
       "expected": {"sections": 3}
+    },
+    "keeper_board_snapshot": {
+      "role": "keeper",
+      "operation": "distill_board",
+      "calls": [
+        {
+          "tool": "read_reference",
+          "args": {"ref": {"kind": "board", "id": "node_b", "revision": 2, "locator": {"card_id": "card_note_2"}}},
+          "response": {"data": {
+            "ref": {"kind": "board", "id": "node_b", "revision": 2, "locator": {"card_id": "card_note_2"}},
+            "title": "缓存与 TTL 黑板",
+            "node_id": "node_b",
+            "cards_revision": 2,
+            "strokes_revision": 1,
+            "cards": [
+              {"id": "card_note_2", "card_no": "#2", "kind": "markdown",
+               "record_ref": {"kind": "record", "id": "rec_ttl_expression", "revision": 2},
+               "content_md": "TTL 从解析器取得旧记录的时刻算，到期时刻是 10:02:00。"}
+            ],
+            "connectors": [
+              {"id": "conn_1", "from_card_id": "card_excerpt_1", "to_card_id": "card_note_2", "label": "推导出到期时刻"}
+            ],
+            "snapshot_summary_md": "两张卡片与一条连线，另有一次红笔圈注。"
+          }}
+        }
+      ],
+      "expected": {"source_ref": {"kind": "board", "id": "node_b", "revision": 2, "locator": {"card_id": "card_note_2"}}}
     }
   },
   "merge": {
@@ -748,6 +775,86 @@
         }]
       },
       "expected": {"outcome": "needs_source"}
+    },
+    "distill_board_without_board_ref": {
+      "role": "keeper",
+      "operation": "distill_board",
+      "request": {
+        "allowed_refs": [
+          {"kind": "board", "id": "node_b", "revision": 2, "locator": {"card_id": "card_note_2"}},
+          {"kind": "source", "id": "src_mini_book", "revision": 1, "locator": {"section": "缓存与 TTL"}}
+        ],
+        "existing_knowledge_points": ["kp_ttl_expiry"]
+      },
+      "output": {
+        "records": [{
+          "title": "TTL 到期时刻推导小结",
+          "kind": "note",
+          "body_md": "## TTL 到期计算\n\n从取得记录的时刻起算，加上 TTL 得到到期时刻 10:02:00。",
+          "source_refs": [{"kind": "source", "id": "src_mini_book", "revision": 1, "locator": {"section": "缓存与 TTL"}}],
+          "knowledge_point_ids": ["kp_ttl_expiry"]
+        }],
+        "knowledge_points": [],
+        "relations": [],
+        "summary_note_md": "已把黑板上的推导整理成 1 篇笔记。",
+        "issues": []
+      },
+      "expected": {"outcome": "failed", "code": "MISSING_BOARD_REF"}
+    },
+    "check_card_targeted_feedback": {
+      "role": "teacher",
+      "operation": "check",
+      "request": {
+        "allowed_refs": [
+          {"kind": "record", "id": "rec_ttl_expression", "revision": 2},
+          {"kind": "source", "id": "src_mini_book", "revision": 1, "locator": {"section": "缓存与 TTL"}}
+        ]
+      },
+      "output": {
+        "reply_md": "你 #2 卡里写的到期时刻是对的。",
+        "used_refs": [{"kind": "source", "id": "src_mini_book", "revision": 1, "locator": {"section": "缓存与 TTL"}}],
+        "feedback": [{
+          "target_record_ref": {"kind": "record", "id": "rec_ttl_expression", "revision": 2},
+          "target_card_id": "card_note_2",
+          "category": "supplement",
+          "severity": "low",
+          "anchor_quote": "到期时刻是 10:02:00",
+          "hint_md": "补一句这是按取得时刻 10:00:00 起算的。",
+          "refs": []
+        }],
+        "evidence": [],
+        "suggestions": []
+      },
+      "expected": {"outcome": "ok"}
+    },
+    "check_delegation_without_instruction": {
+      "role": "teacher",
+      "operation": "check",
+      "request": {"allowed_refs": [{"kind": "record", "id": "rec_interval_note", "revision": 1}]},
+      "output": {
+        "reply_md": "已经帮你转告 Keeper 了。",
+        "used_refs": [],
+        "feedback": [],
+        "evidence": [],
+        "suggestions": [],
+        "keeper_delegations": [{
+          "action": "dismiss_related_hint",
+          "target_refs": [{"kind": "record", "id": "rec_interval_note", "revision": 1}]
+        }]
+      },
+      "expected": {"outcome": "failed", "code": "INVALID_TEXT"}
+    },
+    "workspace_scan_card_hint": {
+      "role": "teacher",
+      "operation": "workspace_scan",
+      "request": {},
+      "output": {
+        "decision": "invite_expression",
+        "target_card_id": "card_note_2",
+        "reason_md": "#2 卡片写完了到期时刻，但没有写清从哪个时刻起算。",
+        "prompt_md": "要不要用一句话说清你是从哪个时刻开始算 TTL 的？"
+      },
+      "expected": {"outcome": "ok"}
     }
   }
 }

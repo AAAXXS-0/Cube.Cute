@@ -36,6 +36,8 @@
 
 12-08 那一轮全面对齐也已落地：新增 `teacher/workspace_scan`、`teacher/milestone_next`、`teacher/visualize`、`teacher/generate_exam` 四个操作，`teacher/limited` 与教材限时对称遵守 7 天门槛，答复类操作补 `resolves_feedback_refs` 和 `clarification_options`，`resume_branch` 补 `branch_summary`，`textbook_plan` 补 `intake_answers`、`visual_preference`、`visual_style`、`exam_nodes` 和 `reading.visual_aids`，证据的 `demonstrated` 收敛为 `recall/execute/explain/transfer`，记录补 `visibility` 和 `visual_aid` 类型。引用规则改为库内一律用带版本 `Ref`，正文不写 `[[wikilink]]`，由应用在导出 Obsidian 时按稳定 `id` 渲染。`pick_expression` 的 `record_ref` 按契约恢复为必填，挑不出内容时走失败包，应用按「本轮不核查」处理。
 
+12-09 的黑板工作台与 Keeper 透明玻璃房也已落地。新增 `keeper/distill_board`：只提炼黑板上的有效内容入库，每篇记录带指向本次黑板快照的 `board` 引用，绝不擦除或改写黑板，并给一段面向普通用户的 `summary_note_md`。答复类操作补 `keeper_delegations`（用户经 Teacher 向 Keeper 交代指令的唯一通道）和反馈的 `target_card_id`，`workspace_scan` 补 `target_card_id` 且只看文字卡与 Markdown 卡正文。引用类型新增 `board`，`read_reference` 按 `kind=board` 返回 `node_id`、`cards_revision`、`strokes_revision`、`cards`、`connectors` 和 `snapshot_summary_md`。应用按 `strokes_revision` 差量决定是否随提问附上 Set-of-Mark 黑板三件套，教学端只消费，不自己截黑板图。
+
 ### mock 模式
 
 `serve --mock` 的 `/health` 报 `mock`。此时 `/steps` 对工作流的第一步直接回放 `examples.json` 的样例结果（`action: done`），请求与样例不匹配时返回 `MOCK_CASE_NOT_FOUND`，其余步骤仍走真实步骤函数。`/config` 和 `/validate` 在两种模式下相同。用途是让后端在没有模型时也能跑通任务、幂等和发布链路。
@@ -110,7 +112,7 @@ python -B -m teaching.run execute resume-alt --mock
 
 `teaching/examples.json` 与 `docs` 分支的 `docs/development/examples.json` 逐字节保持同一份内容，用 `python -m teaching.run check-examples` 比对，命令同时检查补充用例没有遮蔽共用样例。单元测试只读本仓文件。12-07 那一轮同步的内容：节点级 `knowledge_points`（带稳定 ID）、`shared_concept` 关系、`insufficient_basis` 反馈样例、记录响应的 `record_kind`、关联提示的 `hint_id/knowledge_point_id/source_refs`、`purpose: records` 上传与 `/nodes/:id/related` 样例、公开视频来源、`imported` 记录的 `node_id` 为空、`teacher_learning_state` 与 `teacher_hint_retraction` 两条工具用例。12-08 这一轮同步的内容：`proactive_scan_case`、`visualize_case`、`memory_cases`，以及 `goal_flow` 里的 `milestone_next`、`limited_goal_7d`、`limited_goal_3d`、`generate_exam` 和 `feedback_case` 里的 `fuzzy_clarification_case`、`partial_recheck_output`。`test_operations.py` 会把这些共用样例直接过一遍操作校验，改契约时先看它们。
 
-本地测试覆盖独立验题、修补后再验收、章节重试、来源版本、路线与活动结构、步骤协议和操作校验。模型传输测试用本机模拟模型接口，验证请求、故障及重试。T4 的教学提示词在 [teacher-keeper.md](prompts/teacher-keeper.md)。[补充用例](fixtures/teaching-cases.json) 包含 merge、关联复核、考中规则回应、勘误、作废、考后复盘、十二个工具的调用记录和 `operations` 下的操作输出样例，配合 `examples.json` 里的 `goal_flow`、`feedback_case`、`insufficient_basis_case`、`keeper_case`、`records_flow`、`proactive_scan_case`、`visualize_case`、`memory_cases` 联调。
+本地测试覆盖独立验题、修补后再验收、章节重试、来源版本、路线与活动结构、步骤协议和操作校验。模型传输测试用本机模拟模型接口，验证请求、故障及重试。T4 的教学提示词在 [teacher-keeper.md](prompts/teacher-keeper.md)。[补充用例](fixtures/teaching-cases.json) 包含 merge、关联复核、考中规则回应、勘误、作废、考后复盘、十二个工具的调用记录和 `operations` 下的操作输出样例，配合 `examples.json` 里的 `goal_flow`、`feedback_case`、`insufficient_basis_case`、`keeper_case`、`records_flow`、`proactive_scan_case`、`visualize_case`、`memory_cases`、`blackboard_case` 联调。
 
 ## T4 教学工具
 
@@ -136,6 +138,7 @@ python -B -m teaching.run execute resume-alt --mock
 | Keeper 找关联 | `search_study_records`、`read_reference`、`search_learner_statements`、`list_relations`、`get_learning_state` |
 | Keeper 重复误解、跨分支冲突、影响面追溯 | `search_learner_statements`、`list_relations`、`read_reference` |
 | Keeper 资料整理 | `read_reference`、`list_relations` |
+| Keeper 收黑板整理 | `read_reference`、`list_relations` |
 | 整理与合并 | `read_reference`、`list_relations`、`get_learning_state` |
 | 考中规则问答和后台验题 | 使用各自的任务快照，禁用全部教学检索工具 |
 

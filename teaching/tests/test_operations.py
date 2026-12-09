@@ -82,16 +82,24 @@ class Operations(unittest.TestCase):
                   for key in ("milestone_next", "limited_goal_7d", "limited_goal_3d", "generate_exam")]
         shared.append(self.examples["proactive_scan_case"]["gate_passed_scan"])
         shared.append(self.examples["visualize_case"]["teacher_output"])
+        shared.append(self.examples["blackboard_case"]["distill_board"])
         shared.extend(self.examples["memory_cases"].values())
+        plan = self.examples["workflows"]["textbook_plan"]["expected"]["result"]
+        node_points = [{"id": point["id"], "title": point["title"]}
+                       for node in plan["nodes"] for point in node["knowledge_points"]]
         for case in shared:
             with self.subTest(operation=f"{case['role']}/{case['operation']}"):
                 request = {"allowed_refs": refs_in(case["output"]), **(case.get("input") or {})}
+                if case["operation"] == "distill_board":
+                    # The board distil request carries the node's own knowledge points as the alignment target.
+                    request["existing_knowledge_points"] = node_points
                 self.assertEqual(validate_operation(case["role"], case["operation"], request, case["output"]),
                                  {"outcome": "ok", "issues": []})
 
     def test_shared_reply_cases_match_the_contract(self):
         for output in (self.examples["feedback_case"]["fuzzy_clarification_case"]["teacher_output"],
-                       self.examples["feedback_case"]["partial_recheck_output"]):
+                       self.examples["feedback_case"]["partial_recheck_output"],
+                       self.examples["blackboard_case"]["ask_with_lasso_set_of_mark"]["teacher_output"]):
             with self.subTest(case=output["reply_md"][:16]):
                 verdict = validate_operation("teacher", "check", {"allowed_refs": refs_in(output)}, output)
                 self.assertEqual(verdict, {"outcome": "ok", "issues": []})

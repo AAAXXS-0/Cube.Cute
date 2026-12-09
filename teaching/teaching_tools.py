@@ -13,6 +13,7 @@ PROMPTS = Path(__file__).resolve().parent / "prompts"
 BASE_PROMPT = PROMPTS / "teacher-keeper.md"
 OPERATION_PROMPTS = {
     "keeper/normalize_records": "normalize-records.md",
+    "keeper/distill_board": "distill-board.md",
     "teacher/plan_intake": "plan-intake.md",
     "teacher/workspace_scan": "workspace-scan.md",
     "teacher/milestone_next": "milestone-next.md",
@@ -20,11 +21,12 @@ OPERATION_PROMPTS = {
     "teacher/generate_exam": "generate-exam.md",
 }
 TRIGGER_ACTIONS = ("finish_expression", "save")
+CARD_KINDS = ("text", "markdown", "excerpt", "image", "scratchpad", "visual_aid")
 
 REF_SCHEMA = {
     "type": "object",
     "properties": {
-        "kind": {"type": "string", "enum": ["source", "node", "route", "record", "exam_item"]},
+        "kind": {"type": "string", "enum": ["source", "node", "route", "record", "exam_item", "board"]},
         "id": {"type": "string", "minLength": 1},
         "revision": {"type": "integer", "minimum": 1},
         "locator": {"type": "object"},
@@ -47,7 +49,7 @@ TOOLS = {
         "required": ["query"],
     },
     "read_reference": {
-        "description": "按已知的 kind、id、revision 及位置读取该版原文，并返回结构化的库内 refs。节点没有正文，改读 objectives、knowledge_points 和 activities。保留已有纠正的版本线索。",
+        "description": "按已知的 kind、id、revision 及位置读取该版原文，并返回结构化的库内 refs。节点没有正文，改读 objectives、knowledge_points 和 activities。黑板快照按 kind=board 返回卡片、连线与摘要，可用 locator.card_id 或 locator.region 只取指定卡片或区域。保留已有纠正的版本线索。",
         "properties": {"ref": REF_SCHEMA},
         "required": ["ref"],
     },
@@ -158,6 +160,7 @@ TASKS = {
         "find_conflict": MISCONCEPTION,
         "trace_impact": MISCONCEPTION,
         "normalize_records": ("read_reference", "list_relations"),
+        "distill_board": ("read_reference", "list_relations"),
     },
 }
 
@@ -289,6 +292,27 @@ def check_read_reference(args, data, path, state):
     elif kind == "route":
         text_list_at(data.get("node_ids"), f"{path}.data.node_ids")
         objects_at(data.get("edges", []), f"{path}.data.edges")
+    elif kind == "board":
+        text_at(data.get("node_id"), f"{path}.data.node_id")
+        revision_at(data.get("cards_revision"), f"{path}.data.cards_revision")
+        revision_at(data.get("strokes_revision"), f"{path}.data.strokes_revision")
+        for index, card in enumerate(objects_at(data.get("cards", []), f"{path}.data.cards")):
+            card_path = f"{path}.data.cards[{index}]"
+            text_at(card.get("id"), f"{card_path}.id")
+            if "card_no" in card:
+                text_at(card["card_no"], f"{card_path}.card_no")
+            if "kind" in card:
+                require(card["kind"] in CARD_KINDS, "INVALID_CARD_KIND", f"{card_path}.kind", "未知的黑板卡片类型。")
+            if "content_md" in card:
+                require(isinstance(card["content_md"], str), "INVALID_TEXT", f"{card_path}.content_md", "卡片正文须为文本。")
+            optional_ref(card.get("record_ref"), f"{card_path}.record_ref")
+            optional_ref(card.get("source_ref"), f"{card_path}.source_ref")
+        for index, connector in enumerate(objects_at(data.get("connectors", []), f"{path}.data.connectors")):
+            connector_path = f"{path}.data.connectors[{index}]"
+            text_at(connector.get("id"), f"{connector_path}.id")
+            text_at(connector.get("from_card_id"), f"{connector_path}.from_card_id")
+            text_at(connector.get("to_card_id"), f"{connector_path}.to_card_id")
+        text_at(data.get("snapshot_summary_md"), f"{path}.data.snapshot_summary_md")
     else:
         text_at(data.get("prompt_md"), f"{path}.data.prompt_md")
         text_list_at(data.get("objective_ids"), f"{path}.data.objective_ids")

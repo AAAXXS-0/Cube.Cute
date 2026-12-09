@@ -15,6 +15,7 @@ EXTERNAL_RESOURCE = re.compile(r"https?://|fetch\(|XMLHttpRequest|WebSocket|impo
 BLOCKING_ISSUE_CODES = ("MISSING_SOURCE", "MISSING_CONTENT", "UNREADABLE_CONTENT")
 SCAN_DECISIONS = ("none", "invite_expression", "check_expression", "invite_practice",
                   "suggest_milestone_achieved", "suggest_new_tree", "remind_return")
+DISTILL_RECORD_KINDS = ("note", "explanation")
 LIMITED_DAYS = 7
 
 
@@ -27,6 +28,8 @@ def check_feedback(value, path, allowed):
     for index, item in enumerate(objects_at(value, path)):
         item_path = f"{path}[{index}]"
         ref_key(item.get("target_record_ref"), f"{item_path}.target_record_ref")
+        if "target_card_id" in item:
+            text_at(item["target_card_id"], f"{item_path}.target_card_id")
         require(item.get("category") in FEEDBACK_CATEGORIES, "INVALID_FEEDBACK_CATEGORY", item_path,
                 "未知的反馈类别。")
         require(item.get("severity") in SEVERITIES, "INVALID_FEEDBACK_SEVERITY", item_path, "未知的反馈严重程度。")
@@ -64,6 +67,16 @@ def check_reply(output, allowed):
     check_clarification_options(output.get("clarification_options", []), "output.clarification_options")
     check_evidence(output.get("evidence", []), "output.evidence", allowed)
     check_suggestions(output.get("suggestions", []), "output.suggestions", allowed)
+    check_keeper_delegations(output.get("keeper_delegations", []), "output.keeper_delegations", allowed)
+
+
+def check_keeper_delegations(value, path, allowed):
+    """Keeper has no chat of its own, so a learner instruction reaches it as a delegation the teacher writes."""
+    for index, delegation in enumerate(objects_at(value, path)):
+        delegation_path = f"{path}[{index}]"
+        text_at(delegation.get("action"), f"{delegation_path}.action")
+        refs_at(delegation.get("target_refs", []), f"{delegation_path}.target_refs", allowed)
+        text_at(delegation.get("instruction_md"), f"{delegation_path}.instruction_md")
 
 
 def check_clarification_options(value, path):
@@ -283,6 +296,8 @@ def workspace_scan_operation(request, output):
     output = object_at(output, "output")
     require(output.get("decision") in SCAN_DECISIONS, "INVALID_SCAN_DECISION", "output.decision", "未知的主动扫描动作。")
     optional_ref(output.get("target_record_ref"), "output.target_record_ref")
+    if output.get("target_card_id") is not None:
+        text_at(output["target_card_id"], "output.target_card_id")
     text_at(output.get("reason_md"), "output.reason_md")
     if output.get("prompt_md") is not None:
         text_at(output["prompt_md"], "output.prompt_md")
@@ -375,8 +390,8 @@ def exam_review_operation(request, output):
 
 def known_knowledge_point_ids(request):
     ids = set()
-    for index, item in enumerate(objects_at(request.get("existing_knowledge_points", []),
-                                            "request.existing_knowledge_points")):
+    for index, item in enumerate(array_at(request.get("existing_knowledge_points", []),
+                                           "request.existing_knowledge_points")):
         path = f"request.existing_knowledge_points[{index}]"
         ids.add(text_at(item.get("id"), f"{path}.id") if isinstance(item, dict) else text_at(item, path))
     return ids
@@ -394,6 +409,38 @@ def normalize_records_operation(request, output):
     output = object_at(output, "output")
     allowed = allowed_refs(request)
     existing_ids = known_knowledge_point_ids(request)
+    point_ids = check_new_knowledge_points(output, allowed, existing_ids)
+    for index, record in enumerate(objects_at(output.get("records", []), "output.records")):
+        record_path = f"output.records[{index}]"
+        text_at(record.get("title"), f"{record_path}.title")
+        check_record_body(record, record_path)
+        visibility = record.get("visibility", "public")
+        require(visibility in VISIBILITY, "INVALID_VISIBILITY", f"{record_path}.visibility",
+                "记录可见性须为 public 或 internal。")
+        kind = record.get("kind", "imported")
+        require(kind in RECORD_KINDS, "INVALID_RECORD_KIND", f"{record_path}.kind", "未知的记录类型。")
+        require(record.get("node_id") is None, "UNEXPECTED_NODE", f"{record_path}.node_id",
+                "资料整理不产生学习节点，整理出的记录挂在图级。")
+        refs_at(record.get("source_refs"), f"{record_path}.source_refs", allowed, nonempty=True)
+        check_record_points(record, record_path, point_ids)
+        if "merge_with_ref" in record:
+            refs_at([record["merge_with_ref"]], f"{record_path}.merge_with_ref", allowed)
+    check_relation_candidates(output, allowed, point_ids)
+    return check_normalization_issues(output)
+
+
+def check_record_body(record, path):
+    """A stored body stays Obsidian-ready: no HTML, and no unversioned wikilink the export would have to guess."""
+    body = text_at(record.get("body_md"), f"{path}.body_md")
+    require(not HTML_TAG.search(body), "HTML_IN_BODY", f"{path}.body_md",
+            "正文用 Obsidian 兼容 Markdown，不写 HTML。")
+    require(not WIKILINK.search(body), "WIKILINK_IN_BODY", f"{path}.body_md",
+            "库内关联用带版本的 Ref，wikilink 由应用在导出时渲染。")
+    return body
+
+
+def check_new_knowledge_points(output, allowed, existing_ids):
+    """New points carry a stable ID of their own; the same concept points at the existing one instead."""
     point_ids = set(existing_ids)
     for index, point in enumerate(objects_at(output.get("knowledge_points", []), "output.knowledge_points")):
         point_path = f"output.knowledge_points[{index}]"
@@ -407,28 +454,16 @@ def normalize_records_operation(request, output):
             require(duplicate in existing_ids, "UNKNOWN_KNOWLEDGE_POINT", f"{point_path}.duplicate_of_id",
                     "去重须指向已有知识点。")
         point_ids.add(point_id)
-    for index, record in enumerate(objects_at(output.get("records", []), "output.records")):
-        record_path = f"output.records[{index}]"
-        text_at(record.get("title"), f"{record_path}.title")
-        body = text_at(record.get("body_md"), f"{record_path}.body_md")
-        require(not HTML_TAG.search(body), "HTML_IN_BODY", f"{record_path}.body_md",
-                "正文用 Obsidian 兼容 Markdown，不写 HTML。")
-        require(not WIKILINK.search(body), "WIKILINK_IN_BODY", f"{record_path}.body_md",
-                "库内关联用带版本的 Ref，wikilink 由应用在导出时渲染。")
-        visibility = record.get("visibility", "public")
-        require(visibility in VISIBILITY, "INVALID_VISIBILITY", f"{record_path}.visibility",
-                "记录可见性须为 public 或 internal。")
-        kind = record.get("kind", "imported")
-        require(kind in RECORD_KINDS, "INVALID_RECORD_KIND", f"{record_path}.kind", "未知的记录类型。")
-        require(record.get("node_id") is None, "UNEXPECTED_NODE", f"{record_path}.node_id",
-                "资料整理不产生学习节点，整理出的记录挂在图级。")
-        refs_at(record.get("source_refs"), f"{record_path}.source_refs", allowed, nonempty=True)
-        for point_index, point_id in enumerate(ids_at(record.get("knowledge_point_ids", []),
-                                                      f"{record_path}.knowledge_point_ids")):
-            require(point_id in point_ids, "UNKNOWN_KNOWLEDGE_POINT",
-                    f"{record_path}.knowledge_point_ids[{point_index}]", "记录须指向本次已知或新声明的知识点。")
-        if "merge_with_ref" in record:
-            refs_at([record["merge_with_ref"]], f"{record_path}.merge_with_ref", allowed)
+    return point_ids
+
+
+def check_record_points(record, path, point_ids):
+    for point_index, point_id in enumerate(ids_at(record.get("knowledge_point_ids", []), f"{path}.knowledge_point_ids")):
+        require(point_id in point_ids, "UNKNOWN_KNOWLEDGE_POINT",
+                f"{path}.knowledge_point_ids[{point_index}]", "记录须指向本次已知或新声明的知识点。")
+
+
+def check_relation_candidates(output, allowed, point_ids):
     for index, relation in enumerate(objects_at(output.get("relations", []), "output.relations")):
         relation_path = f"output.relations[{index}]"
         require(relation.get("relation_kind") in RELATION_KINDS, "INVALID_RELATION_KIND", relation_path,
@@ -437,6 +472,9 @@ def normalize_records_operation(request, output):
         relation_endpoints(relation.get("to"), f"{relation_path}.to", allowed, point_ids)
         text_at(relation.get("reason_md"), f"{relation_path}.reason_md")
         refs_at(relation.get("source_refs"), f"{relation_path}.source_refs", allowed, nonempty=True)
+
+
+def check_normalization_issues(output):
     blocking = []
     for index, issue in enumerate(objects_at(output.get("issues", []), "output.issues")):
         issue_path = f"output.issues[{index}]"
@@ -447,6 +485,33 @@ def normalize_records_operation(request, output):
         if severity == "blocking":
             blocking.append({**issue, "severity": severity, "path": issue_path})
     return blocking
+
+
+def distill_board_operation(request, output):
+    """Keeper distils a board snapshot into clean records and leaves the board itself untouched."""
+    output = object_at(output, "output")
+    allowed = allowed_refs(request)
+    existing_ids = known_knowledge_point_ids(request)
+    point_ids = check_new_knowledge_points(output, allowed, existing_ids)
+    for index, record in enumerate(objects_at(output.get("records", []), "output.records")):
+        record_path = f"output.records[{index}]"
+        text_at(record.get("title"), f"{record_path}.title")
+        check_record_body(record, record_path)
+        visibility = record.get("visibility", "public")
+        require(visibility in VISIBILITY, "INVALID_VISIBILITY", f"{record_path}.visibility",
+                "记录可见性须为 public 或 internal。")
+        kind = record.get("kind", "note")
+        require(kind in DISTILL_RECORD_KINDS, "INVALID_RECORD_KIND", f"{record_path}.kind",
+                "收黑板只产出 note 或 explanation 记录。")
+        refs = refs_at(record.get("source_refs"), f"{record_path}.source_refs", allowed, nonempty=True)
+        require(any(key[0] == "board" for key in refs), "MISSING_BOARD_REF", f"{record_path}.source_refs",
+                "收黑板产出的记录须带指向本次黑板快照的 board 引用。")
+        check_record_points(record, record_path, point_ids)
+        if "merge_with_ref" in record:
+            refs_at([record["merge_with_ref"]], f"{record_path}.merge_with_ref", allowed)
+    check_relation_candidates(output, allowed, point_ids)
+    text_at(output.get("summary_note_md"), "output.summary_note_md")
+    return check_normalization_issues(output)
 
 
 OPERATIONS = {
@@ -477,6 +542,7 @@ OPERATIONS = {
         "find_conflict": conflict_operation,
         "trace_impact": trace_impact_operation,
         "normalize_records": normalize_records_operation,
+        "distill_board": distill_board_operation,
     },
 }
 

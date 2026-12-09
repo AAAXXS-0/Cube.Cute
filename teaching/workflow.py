@@ -117,7 +117,7 @@ def revision_at(value, path):
 def ref_key(ref, path):
     object_at(ref, path)
     kind = ref.get("kind")
-    require(kind in ("source", "node", "route", "record", "exam_item"), "INVALID_REF", path, "未知的引用类型。")
+    require(kind in ("source", "node", "route", "record", "exam_item", "board"), "INVALID_REF", path, "未知的引用类型。")
     ref_id = text_at(ref.get("id"), f"{path}.id")
     revision = revision_at(ref.get("revision"), f"{path}.revision")
     locator = object_at(ref.get("locator", {}), f"{path}.locator")

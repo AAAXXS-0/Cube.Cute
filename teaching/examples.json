@@ -396,9 +396,9 @@
     "preferences_update": {
       "method": "PATCH",
       "path": "/api/v1/preferences",
-      "body": {"proactive_level":"balanced","visual_preference":"none","visual_style":"板书手绘"},
+      "body": {"proactive_level":"balanced","board_hint_mode":"sticky","auto_distill_board":true,"board_idle_distill_seconds":300,"visual_preference":"none","visual_style":"板书手绘"},
       "expected_status": 200,
-      "response": {"data":{"proactive_level":"balanced","visual_preference":"none","visual_style":"板书手绘"}}
+      "response": {"data":{"proactive_level":"balanced","board_hint_mode":"sticky","auto_distill_board":true,"board_idle_distill_seconds":300,"visual_preference":"none","visual_style":"板书手绘"}}
     },
     "gate_skipped_small_edit": {
       "trigger": "save",
@@ -421,6 +421,147 @@
         "target_record_ref": {"kind":"record","id":"rec_ttl_independent","revision":1},
         "reason_md": "用户已在笔记中清楚区分了权威更新与递归缓存到期时间，适合邀请做过关题验证独立应用。",
         "prompt_md": "你已经把缓存到期和权威更新分得很清了，要不要顺手试一道 1 分钟过关题检查一下？"
+      }
+    }
+  },
+  "blackboard_case": {
+    "get_board": {
+      "method": "GET",
+      "path": "/api/v1/nodes/node_b/board",
+      "expected_status": 200,
+      "response": {
+        "data": {
+          "node_id": "node_b",
+          "cards_revision": 2,
+          "strokes_revision": 1,
+          "cards": [
+            {
+              "id": "card_excerpt_1",
+              "card_no": "#1",
+              "kind": "excerpt",
+              "source_ref": {"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"缓存与 TTL"}},
+              "x": 40, "y": 40, "width": 320, "height": 180, "z_index": 1,
+              "content_md": "解析器 10:00:00 取得旧地址，TTL 为 120 秒；权威数据 10:00:30 更新。",
+              "revision": 1
+            },
+            {
+              "id": "card_note_2",
+              "card_no": "#2",
+              "kind": "markdown",
+              "record_ref": {"kind":"record","id":"rec_ttl_expression","revision":2},
+              "x": 420, "y": 40, "width": 360, "height": 200, "z_index": 2,
+              "content_md": "TTL 从解析器取得旧记录的时刻算，到期时刻是 10:02:00。",
+              "revision": 2
+            }
+          ],
+          "connectors": [
+            {"id":"conn_1","from_card_id":"card_excerpt_1","to_card_id":"card_note_2","label":"推导出到期时刻"}
+          ],
+          "strokes": [
+            {"id":"stroke_1","tool":"pen","color":"#d93025","bounds":{"x":430,"y":250,"w":220,"h":90},"points_count":42}
+          ],
+          "floating_scratchpad": {
+            "open": true,
+            "text_md": "10:00:00 + 120s = 10:02:00 > 10:01:00",
+            "has_strokes": true
+          },
+          "last_distilled_at": null,
+          "last_distilled_revisions": null
+        }
+      }
+    },
+    "ask_with_lasso_set_of_mark": {
+      "method": "POST",
+      "path": "/api/v1/teacher/messages",
+      "headers": {"Idempotency-Key":"board-lasso-01"},
+      "body": {
+        "message_md": "帮我看看红线圈出来的那一步算对了吗？另外微积分那个半开区间关联太打扰了，帮我让 Keeper 关掉吧。",
+        "expected_focus_revision": 1,
+        "refs": [{"kind":"board","id":"node_b","revision":2,"locator":{"card_id":"card_note_2"}}],
+        "intent": "check",
+        "board_selection": {
+          "region": {"x":410,"y":30,"w":380,"h":320},
+          "card_ids": ["card_note_2"],
+          "include_scratchpad": true,
+          "strokes_revision_changed": true,
+          "set_of_mark_applied": true
+        }
+      },
+      "expected_status": 202,
+      "response": {"data":{"record_ref":{"kind":"record","id":"rec_board_ask_01","revision":1},"job_id":"job_board_ask_01"}},
+      "teacher_output": {
+        "reply_md": "你 `#2` 卡下方红笔圈出的到期时刻（10:02:00）和演算纸算式完全正确！我也已经转告 Keeper 把半开区间那条关联提示关掉了。",
+        "used_refs": [
+          {"kind":"board","id":"node_b","revision":2,"locator":{"card_id":"card_note_2"}},
+          {"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"缓存与 TTL"}}
+        ],
+        "feedback": [],
+        "evidence": [],
+        "suggestions": [],
+        "keeper_delegations": [
+          {
+            "action": "dismiss_related_hint",
+            "target_refs": [{"kind":"record","id":"rec_interval_note","revision":1}],
+            "instruction_md": "用户表示《离散数学》半开区间关联提示较打扰，请关闭 suggestion_interval 并减少同类提示。"
+          }
+        ]
+      }
+    },
+    "distill_board": {
+      "api": {
+        "method": "POST",
+        "path": "/api/v1/nodes/node_b/board/distill",
+        "headers": {"Idempotency-Key":"distill-01"},
+        "body": {"force":false},
+        "expected_status": 202,
+        "response": {"data":{"job_id":"job_distill_01","skipped":false}}
+      },
+      "role": "keeper",
+      "operation": "distill_board",
+      "output": {
+        "records": [
+          {
+            "title": "TTL 到期时刻推导小结",
+            "kind": "note",
+            "body_md": "## TTL 到期计算\n\n从解析器取得记录的时刻（10:00:00）起算，加上 TTL（120 秒）得到到期时刻 10:02:00；10:01:00 查询仍未过期。",
+            "source_refs": [
+              {"kind":"board","id":"node_b","revision":2,"locator":{"card_id":"card_note_2"}},
+              {"kind":"source","id":"src_mini_book","revision":1,"locator":{"section":"缓存与 TTL"}}
+            ],
+            "knowledge_point_ids": ["kp_ttl_expiry"]
+          }
+        ],
+        "knowledge_points": [],
+        "relations": [],
+        "summary_note_md": "已帮你把「缓存与 TTL」黑板上的 2 张卡片与演算纸推导整理成 1 篇干净笔记（黑板原样已保留）。",
+        "issues": []
+      }
+    },
+    "keeper_glass_room_activity": {
+      "method": "GET",
+      "path": "/api/v1/graphs/g_network/keeper/activity",
+      "expected_status": 200,
+      "response": {
+        "data": {
+          "items": [
+            {
+              "id": "kact_01",
+              "status": "done",
+              "category": "distill_board",
+              "message_md": "已帮你把「缓存与 TTL」黑板上的 2 张卡片与演算纸推导整理成 1 篇干净笔记。",
+              "target_ref": {"kind":"board","id":"node_b","revision":2},
+              "created_at": "2026-11-22T02:06:00Z"
+            },
+            {
+              "id": "kact_02",
+              "status": "done",
+              "category": "delegation",
+              "message_md": "已按 Teacher 转达的要求关闭了「半开区间」关联提示。",
+              "target_ref": {"kind":"record","id":"rec_interval_note","revision":1},
+              "created_at": "2026-11-22T02:06:10Z"
+            }
+          ]
+        }
       }
     }
   },
@@ -813,6 +954,9 @@
             },
             "preferences": {
               "proactive_level": "balanced",
+              "board_hint_mode": "sticky",
+              "auto_distill_board": true,
+              "board_idle_distill_seconds": 300,
               "visual_preference": "none",
               "visual_style": null
             },
