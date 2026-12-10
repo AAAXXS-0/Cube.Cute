@@ -4,7 +4,11 @@ import Fastify from "fastify";
 import type { FastifyRequest } from "fastify";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
+import { enqueueDistillBoard, readBoard, saveBoard } from "./board.ts";
+import type { BoardPatch } from "./board.ts";
 import { checkRefs, checkedFocus, getFocus, readRef, transaction } from "./db.ts";
+import { assistEditor } from "./editor-assist.ts";
+import type { EditorAssistInput } from "./editor-assist.ts";
 import {
   activeExam, catchUpExam, examRulesReply, examView, examWorkspace, previewExam, reportExamItem,
   requestExamReview, requireExamAccess, saveAnswer, startExam, submitExam,
@@ -13,6 +17,7 @@ import type { ExamAccess } from "./exams.ts";
 import { exportVault } from "./export-vault.ts";
 import { enqueueGoal, enqueueGoalLimited, enqueueMerge, enqueueTextbook, getJob, retryJob } from "./jobs.ts";
 import { decideRelated, readRelated } from "./keeper.ts";
+import { readKeeperActivity } from "./keeper-activity.ts";
 import {
   askTeacher, learnerRecordKinds, nodeHistory, openBranch, requestVisualization, returnFromBranch,
   saveCheckpoint, saveRecord, setCompletion, startFocus, workspace,
@@ -25,7 +30,7 @@ import {
 } from "./materials.ts";
 import type { Purpose, SourceInput, Upload } from "./materials.ts";
 import { ApiError, canonicalJson } from "./model.ts";
-import type { Checkpoint, Focus, Locator, Ref, RefKind, StudyGraph, StudyNode, StudyRecord } from "./model.ts";
+import type { BoardSelection, Checkpoint, Focus, Locator, Ref, RefKind, StudyGraph, StudyNode, StudyRecord } from "./model.ts";
 import { enqueueOperation } from "./operations.ts";
 import { updatePreferences } from "./preferences.ts";
 import { decideRouteProposal } from "./route-proposals.ts";
@@ -43,7 +48,7 @@ const offset = { type: "integer", minimum: 0, maximum: 2147483647 };
 const markdown = { type: "string", maxLength: 100_000 };
 const nonEmptyMarkdown = { ...markdown, pattern: "\\S" };
 const recordKind = { type: "string", enum: learnerRecordKinds };
-const refKind = { type: "string", enum: ["node", "record", "route", "source", "exam_item"] };
+const refKind = { type: "string", enum: ["node", "record", "route", "source", "exam_item", "board"] };
 
 function object(properties: Record<string, unknown>, required: string[] = Object.keys(properties)) {
   return { type: "object", additionalProperties: false, properties, required };
@@ -51,7 +56,7 @@ function object(properties: Record<string, unknown>, required: string[] = Object
 
 const locatorFields = {
   section: id, page: revision, label: id, line_start: revision, line_end: revision,
-  quote: nonEmptyMarkdown, start: offset, end: offset, activity_id: id,
+  quote: nonEmptyMarkdown, start: offset, end: offset, activity_id: id, card_id: id,
 };
 const ref = object({ kind: refKind, id, revision, locator: object(locatorFields, []) }, ["kind", "id", "revision"]);
 const refs = { type: "array", maxItems: 50, items: ref };
@@ -257,17 +262,74 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
 
   app.patch<{ Body: {
     proactive_level?: "quiet" | "balanced" | "active";
+    board_hint_mode?: "sticky" | "sidebar";
+    auto_distill_board?: boolean;
+    board_idle_distill_seconds?: number;
     visual_preference?: "none" | "diagrams" | "interactive";
     visual_style?: string;
   } }>(prefix + "/preferences", {
     schema: { body: object({
       proactive_level: { enum: ["quiet", "balanced", "active"] },
+      board_hint_mode: { enum: ["sticky", "sidebar"] },
+      auto_distill_board: { type: "boolean" },
+      board_idle_distill_seconds: { type: "integer", minimum: 30, maximum: 3600 },
       visual_preference: { enum: ["none", "diagrams", "interactive"] },
       visual_style: { type: "string", maxLength: 200 },
     }, []) },
   }, async (request) => ({
     data: await write(request, (client) => updatePreferences(client, learner, request.body)),
   }));
+
+  app.get<{ Params: { id: string } }>(prefix + "/nodes/:id/board", {
+    schema: nodeParam,
+  }, async (request) => ({
+    data: await read(request, (client) => readBoard(client, learner, request.params.id)),
+  }));
+
+  app.put<{ Params: { id: string }; Body: BoardPatch }>(prefix + "/nodes/:id/board", {
+    schema: { ...nodeParam, body: object({
+      cards: { type: "array", maxItems: 200 },
+      connectors: { type: "array", maxItems: 400 },
+      strokes: { type: "array", maxItems: 2000 },
+      floating_scratchpad: { anyOf: [{ type: "object" }, { type: "null" }] },
+      expected_cards_revision: revision,
+      expected_strokes_revision: revision,
+    }, []) },
+  }, async (request) => ({
+    data: await write(request, (client) => saveBoard(client, learner, request.params.id, request.body)),
+  }));
+
+  app.post<{ Params: { id: string }; Body: { force?: boolean } }>(prefix + "/nodes/:id/board/distill", {
+    schema: { ...nodeParam, body: object({ force: { type: "boolean" } }, []) },
+  }, async (request, reply) => {
+    const data = await write(request, (client) =>
+      enqueueDistillBoard(client, learner, request.params.id, { force: request.body?.force, trigger: "manual" }));
+    return reply.code(data.skipped ? 200 : 202).send({ data });
+  });
+
+  app.post<{ Body: EditorAssistInput }>(prefix + "/editor/assist", {
+    schema: { body: object({
+      action: { enum: ["format", "diagram"] },
+      markdown: { type: "string", maxLength: 100_000 },
+      description: { type: "string", maxLength: 10_000 },
+    }, ["action"]) },
+  }, async (request) => ({
+    data: await read(request, (client) => assistEditor(client, learner, request.body)),
+  }));
+
+  app.get<{ Params: { id: string }; Querystring: { cursor?: string; limit?: string } }>(
+    prefix + "/graphs/:id/keeper/activity", {
+      schema: { ...nodeParam, querystring: object({ cursor: id, limit: textRevision }, []) },
+    }, async (request) => ({
+      data: await read(request, async (client) => {
+        await loadGraph(client, learner, request.params.id);
+        return readKeeperActivity(
+          client, learner, request.params.id, request.query.cursor,
+          request.query.limit ? integer(request.query.limit) : 30,
+        );
+      }),
+    }),
+  );
 
   app.get<{ Querystring: { id: string; revision: string } }>(prefix + "/refs/file", {
     schema: { querystring: object({ id, revision: textRevision }) },
@@ -634,7 +696,8 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
   }));
 
   app.post<{ Body: FocusInput & {
-    message_md: string; refs: Ref[]; intent?: string; related_suggestion_id?: string; visual_style?: string;
+    message_md: string; refs: Ref[]; intent?: string; related_suggestion_id?: string;
+    visual_style?: string; board_selection?: BoardSelection;
   } }>(
     prefix + "/teacher/messages", {
     schema: { body: object({
@@ -642,9 +705,27 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
       intent: { type: "string", enum: ["ask", "check", "practice", "suggest_next", "visualize"] },
       related_suggestion_id: id,
       visual_style: { type: "string", maxLength: 200 },
+      board_selection: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          region: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              x: { type: "number" }, y: { type: "number" },
+              width: { type: "number" }, height: { type: "number" },
+            },
+            required: ["x", "y", "width", "height"],
+          },
+          card_ids: { type: "array", maxItems: 50, items: id },
+          include_scratchpad: { type: "boolean" },
+          screenshot_data_url: { type: "string", maxLength: 2_000_000 },
+        },
+      },
     }, ["expected_focus_revision", "message_md", "refs"]) },
   }, async (request, reply) => {
-    const { message_md, refs: requestRefs, intent = "ask", related_suggestion_id } = request.body;
+    const { message_md, refs: requestRefs, intent = "ask", related_suggestion_id, board_selection } = request.body;
     const data = await write(request, async (client, exam) => {
       const expected = request.body.expected_focus_revision;
       if (exam) return examRulesReply(client, learner, exam, expected);
@@ -652,7 +733,7 @@ export function buildApp(pool: Pool, learner: string, logger = false) {
       if (intent === "visualize") {
         return requestVisualization(client, learner, current, message_md, requestRefs, request.body.visual_style);
       }
-      return askTeacher(client, learner, current, message_md, requestRefs, intent, related_suggestion_id);
+      return askTeacher(client, learner, current, message_md, requestRefs, intent, related_suggestion_id, board_selection);
     });
     return reply.code("mode" in data ? 200 : 202).send({ data });
   });

@@ -4,15 +4,18 @@ import type { LearnerPreferences } from "./model.ts";
 
 export const defaultPreferences: LearnerPreferences = {
   proactive_level: "balanced",
+  board_hint_mode: "sticky",
+  auto_distill_board: true,
+  board_idle_distill_seconds: 300,
   visual_preference: "none",
 };
 
 export async function readPreferences(client: PoolClient, learner: string): Promise<LearnerPreferences> {
-  const { rows } = await client.query<{ document: LearnerPreferences }>(
+  const { rows } = await client.query<{ document: Partial<LearnerPreferences> }>(
     "SELECT document FROM learner_preferences WHERE learner_id = $1",
     [learner],
   );
-  return rows[0]?.document ?? defaultPreferences;
+  return { ...defaultPreferences, ...(rows[0]?.document ?? {}) };
 }
 
 export async function updatePreferences(
@@ -23,6 +26,9 @@ export async function updatePreferences(
   const current = await readPreferences(client, learner);
   const next: LearnerPreferences = {
     proactive_level: patch.proactive_level ?? current.proactive_level,
+    board_hint_mode: patch.board_hint_mode ?? current.board_hint_mode,
+    auto_distill_board: patch.auto_distill_board ?? current.auto_distill_board,
+    board_idle_distill_seconds: patch.board_idle_distill_seconds ?? current.board_idle_distill_seconds,
     visual_preference: patch.visual_preference ?? current.visual_preference,
     ...(patch.visual_style !== undefined || current.visual_style !== undefined
       ? { visual_style: patch.visual_style ?? current.visual_style }
@@ -30,6 +36,10 @@ export async function updatePreferences(
   };
   if (next.visual_style !== undefined && next.visual_style.length > 200) {
     throw new ApiError(422, "INVALID_INPUT", "图示风格最多 200 字符");
+  }
+  if (!Number.isInteger(next.board_idle_distill_seconds) ||
+    next.board_idle_distill_seconds < 30 || next.board_idle_distill_seconds > 3600) {
+    throw new ApiError(422, "INVALID_INPUT", "黑板自动整理停笔秒数须在 30 到 3600 之间");
   }
   await client.query(
     `INSERT INTO learner_preferences (learner_id, document, updated_at) VALUES ($1, $2, now())

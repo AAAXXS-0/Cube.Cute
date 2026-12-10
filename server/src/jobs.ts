@@ -6,6 +6,8 @@ import { mockGoal, parseGoalPlan } from "./goal-provider.ts";
 import type { GoalPlan, GoalProvider } from "./goal-provider.ts";
 import { executeOperation, executeWorkflow } from "./executor.ts";
 import type { ChatModelClient, ExecutionReceipt, TeachingService } from "./executor.ts";
+import { enqueueDistillBoard } from "./board.ts";
+import { logKeeperActivity } from "./keeper-activity.ts";
 import { mockKeeper, parseKeeperSuggestions, retractRelated, saveRelated } from "./keeper.ts";
 import type { KeeperProvider } from "./keeper.ts";
 import { finishLimitedStudy, planLimitedStudy } from "./limited-study.ts";
@@ -174,7 +176,7 @@ async function claim(pool: Pool, lane: WorkerLane): Promise<ClaimedJob | undefin
        error = '{"code":"WORKFLOW_INTERRUPTED","message":"任务多次中断，可以重试"}',
        lease_token = NULL, lease_until = NULL, updated_at = now()
      WHERE status = 'running' AND lease_until <= now() AND attempts >= $1
-       AND ($2::text = 'all' OR ($2 = 'keeper') = (kind IN ('keeper_related', 'keeper_memory')))`,
+       AND ($2::text = 'all' OR ($2 = 'keeper') = (kind IN ('keeper_related', 'keeper_memory', 'distill_board', 'normalize_records', 'keeper_delegation')))`,
     [maxClaims, lane],
   );
   const { rows } = await pool.query<ClaimedJob>(
@@ -183,7 +185,7 @@ async function claim(pool: Pool, lane: WorkerLane): Promise<ClaimedJob | undefin
        WHERE (status = 'queued' OR (status = 'running' AND lease_until <= now()))
          AND run_after <= now()
          AND attempts < $1
-         AND ($3::text = 'all' OR ($3 = 'keeper') = (kind IN ('keeper_related', 'keeper_memory')))
+         AND ($3::text = 'all' OR ($3 = 'keeper') = (kind IN ('keeper_related', 'keeper_memory', 'distill_board', 'normalize_records', 'keeper_delegation')))
        ORDER BY CASE
          WHEN kind = 'keeper_related' THEN 1
          WHEN kind IN ('workspace_scan', 'normalize_records', 'milestone_next', 'exam_check', 'keeper_memory') THEN 2
@@ -484,7 +486,20 @@ async function finish(pool: Pool, job: ClaimedJob, output: JobResult): Promise<v
     } else if (output.status === "succeeded" && output.kind === "merge") {
       result = await publishMerge(client, job, job.input as MergeJobInput);
     } else if (output.status === "succeeded" && output.kind === "related") {
-      result = await saveRelated(client, job.learner_id, job.input as KeeperInput, output.drafts);
+      const relatedRes = await saveRelated(client, job.learner_id, job.input as KeeperInput, output.drafts);
+      result = relatedRes;
+      if (relatedRes.suggestion_ids.length) {
+        await logKeeperActivity(client, {
+          learnerId: job.learner_id,
+          graphId: job.graph_id,
+          nodeId: job.node_id,
+          jobId: job.id,
+          operation: "find_related",
+          status: "succeeded",
+          summaryMd: `发现了 ${relatedRes.suggestion_ids.length} 条可回查的跨节点/跨图关联提示。`,
+          refs: output.drafts.map((d) => d.target_node_ref),
+        });
+      }
     } else if (output.status === "succeeded" && output.kind === "operation") {
       result = await publishOperation(client, job.learner_id, job.graph_id, output.input, output.output);
       if (output.input.operation === "workspace_scan" && output.input.target &&
@@ -539,6 +554,46 @@ async function finish(pool: Pool, job: ClaimedJob, output: JobResult): Promise<v
           suggestion_ids: [], retracted_related_ids: retracted ? [input.related_review!.id] : [],
           clarification_options: output.teacher.clarification_options,
         });
+        if (output.teacher.keeper_delegations?.length) {
+          const delegatedJobIds: string[] = [];
+          for (const delegation of output.teacher.keeper_delegations) {
+            if (delegation.target_refs?.length) {
+              await checkRefs(client, job.learner_id, delegation.target_refs);
+            }
+            if (delegation.action === "distill_board" && job.node_id) {
+              const distilled = await enqueueDistillBoard(client, job.learner_id, job.node_id, {
+                force: true, trigger: "delegated",
+              });
+              if (!distilled.skipped) delegatedJobIds.push(distilled.job_id);
+            } else {
+              const delJobId = await enqueueOperation(client, job.learner_id, job.graph_id, job.node_id, {
+                role: "keeper",
+                operation: "keeper_delegation",
+                focus: input.focus,
+                focus_node: input.focus_node,
+                node_id: job.node_id ?? undefined,
+                allowed_refs: delegation.target_refs ?? [],
+                request: {
+                  action: delegation.action,
+                  target_refs: delegation.target_refs ?? [],
+                  instruction_md: delegation.instruction_md,
+                },
+              });
+              await logKeeperActivity(client, {
+                learnerId: job.learner_id,
+                graphId: job.graph_id,
+                nodeId: job.node_id,
+                jobId: delJobId,
+                operation: `delegation:${delegation.action}`,
+                status: "queued",
+                summaryMd: `已由 Teacher 转达给 Keeper：${delegation.instruction_md.slice(0, 120)}`,
+                refs: delegation.target_refs ?? [],
+              });
+              delegatedJobIds.push(delJobId);
+            }
+          }
+          Object.assign(result, { delegated_job_ids: delegatedJobIds });
+        }
         if (output.teacher.feedback.some((item) =>
           (item.category === "error" || item.category === "misunderstanding") &&
           (item.severity === "medium" || item.severity === "high"))) {

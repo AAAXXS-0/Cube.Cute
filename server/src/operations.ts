@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { checkRefs, putVersion, readRef, requireNode } from "./db.ts";
+import { logKeeperActivity, updateKeeperActivityByJob } from "./keeper-activity.ts";
 import { ApiError, canonicalJson, hasText, isObject, versionRef } from "./model.ts";
 import type {
-  Focus, OperationJobInput, Ref, StudyNode, StudyRecord,
+  BoardCard, Focus, OperationJobInput, Ref, StudyNode, StudyRecord,
 } from "./model.ts";
 
 function outputObject(value: unknown): Record<string, unknown> {
@@ -36,6 +37,8 @@ export async function enqueueOperation(
       : input.operation === "exam_check" ? "exam_check"
       : input.operation === "exam_review" ? "exam_review"
       : input.operation === "limited" ? "goal_limited"
+      : input.operation === "distill_board" ? "distill_board"
+      : input.operation === "keeper_delegation" ? "keeper_delegation"
       : "keeper_memory", input, runAfter],
   );
   return id;
@@ -148,6 +151,34 @@ export function mockOperation(input: OperationJobInput): object {
       return { concept_md: "（本地联调）未发现跨分支冲突。", statements: [] };
     case "trace_impact":
       return { misconception_ref: input.allowed_refs[0], affected: [] };
+    case "distill_board": {
+      const cards = Array.isArray(request.cards) ? request.cards.filter(isObject) : [];
+      const boardRef = isObject(request.board_ref) ? request.board_ref : input.allowed_refs.find((r) => r.kind === "board");
+      const lines = cards
+        .map((card) => String(card.content_md ?? "").trim())
+        .filter(Boolean);
+      const scratchpad = isObject(request.floating_scratchpad) ? String(request.floating_scratchpad.content_md ?? "").trim() : "";
+      if (scratchpad) lines.push(`演算草稿：\n${scratchpad}`);
+      const bodyMd = lines.length ? lines.join("\n\n") : "（黑板手写与图形推导整理）";
+      return {
+        records: [{
+          kind: "note",
+          body_md: bodyMd,
+          source_refs: boardRef ? [boardRef] : [],
+          knowledge_point_ids: [],
+          visibility: "public",
+        }],
+        knowledge_points: [],
+        relations: [],
+        summary_note_md: `已从黑板提炼 ${lines.length || 1} 处推导与记录为干净笔记。`,
+        issues: [],
+      };
+    }
+    case "keeper_delegation":
+      return {
+        status: "done",
+        summary_md: `已按转达指令执行：${String(request.instruction_md ?? request.action ?? "整理任务").slice(0, 120)}`,
+      };
     default:
       throw new ApiError(502, "TEACHING_RESULT_INVALID", `没有 ${input.operation} 的本地联调结果`);
   }
@@ -445,8 +476,78 @@ export async function publishOperation(
       );
       return { kind: "workspace_scan", decision: output.decision, target_record_ref: output.target_record_ref,
         reason_md: output.reason_md, prompt_md: output.prompt_md };
-    case "normalize_records":
-      return { kind: "records_normalized", ...await publishNormalization(client, learner, graphId, output) };
+    case "normalize_records": {
+      const normalized = await publishNormalization(client, learner, graphId, output);
+      if (input.job_id) {
+        await updateKeeperActivityByJob(
+          client, input.job_id, "succeeded",
+          `已整理 ${normalized.record_refs.length} 条资料记录与 ${normalized.knowledge_point_ids.length} 个知识点。`,
+          normalized.record_refs,
+        );
+      }
+      return { kind: "records_normalized", ...normalized };
+    }
+    case "distill_board": {
+      if (!input.node_id) throw new ApiError(422, "INVALID_INPUT", "收黑板任务缺少学习节点");
+      const req = isObject(input.request) ? input.request : {};
+      const boardRef = refsFrom([req.board_ref])[0] ?? input.allowed_refs.find((r) => r.kind === "board");
+      if (!boardRef) throw new ApiError(422, "INVALID_INPUT", "收黑板任务缺少黑板快照引用");
+      await checkRefs(client, learner, [boardRef]);
+      const normalized = await publishNormalization(client, learner, graphId, {
+        ...output,
+        records: [],
+      });
+      const rawRecords = Array.isArray(output.records) ? output.records.filter(isObject) : [];
+      const recordRefs: Ref[] = [];
+      for (const item of rawRecords) {
+        if (!hasText(item.body_md)) continue;
+        const itemRefs = refsFrom(item.source_refs);
+        const combinedRefs = [...new Map([boardRef, ...itemRefs].map((r) => [canonicalJson(r), r])).values()];
+        await checkRefs(client, learner, combinedRefs);
+        const kind = item.kind === "explanation" ? "explanation" : "note";
+        const record: StudyRecord = {
+          id: randomUUID(), revision: 1, graph_id: graphId, node_id: input.node_id, kind,
+          visibility: item.visibility === "internal" ? "internal" : "public",
+          body_md: item.body_md, refs: combinedRefs,
+          knowledge_point_ids: Array.isArray(item.knowledge_point_ids)
+            ? item.knowledge_point_ids.filter((id): id is string => typeof id === "string") : [],
+          created_at: new Date().toISOString(),
+        };
+        await putVersion(client, learner, graphId, "record", record, input.node_id);
+        recordRefs.push(versionRef("record", record));
+      }
+      const cardsRev = Number(req.cards_revision);
+      const strokesRev = Number(req.strokes_revision);
+      if (Number.isInteger(cardsRev) && Number.isInteger(strokesRev)) {
+        await client.query(
+          `UPDATE node_boards
+           SET last_distilled_at = now(),
+               last_distilled_revisions = $3::jsonb
+           WHERE learner_id = $1 AND node_id = $2`,
+          [learner, input.node_id, JSON.stringify({ cards_revision: cardsRev, strokes_revision: strokesRev })],
+        );
+      }
+      const summaryNote = hasText(output.summary_note_md)
+        ? output.summary_note_md
+        : `已将黑板内容整理为 ${recordRefs.length} 条笔记（黑板保持原样）。`;
+      if (input.job_id) {
+        await updateKeeperActivityByJob(client, input.job_id, "succeeded", summaryNote, [boardRef, ...recordRefs]);
+      } else {
+        await logKeeperActivity(client, {
+          learnerId: learner, graphId, nodeId: input.node_id, operation: "distill_board",
+          status: "succeeded", summaryMd: summaryNote, refs: [boardRef, ...recordRefs],
+        });
+      }
+      return {
+        kind: "board_distilled",
+        board_ref: boardRef,
+        record_refs: recordRefs,
+        knowledge_point_ids: normalized.knowledge_point_ids,
+        relation_ids: normalized.relation_ids,
+        issue_ids: normalized.issue_ids,
+        summary_note_md: summaryNote,
+      };
+    }
     case "milestone_next": {
       const { rows } = await client.query<{ document: { id: string; revision: number; outcome: string; status: string; evidence_refs: Ref[] } }>(
         `SELECT DISTINCT ON (id) document FROM goal_milestones
@@ -557,7 +658,21 @@ export async function publishOperation(
          VALUES ($1, $2, $3, $4, $5, $6, $7)`,
         [learner, graphId, input.node_id ?? null, id, kind, output, input.request],
       );
+      if (input.job_id) {
+        const label = kind === "misconception" ? "重复误解排查" : kind === "conflict" ? "跨分支冲突检查" : "误解影响面追溯";
+        await updateKeeperActivityByJob(client, input.job_id, "succeeded", `已完成${label}。`, memoryRefs.slice(0, 5));
+      }
       return { kind, memory_id: id, document: output };
+    }
+    case "keeper_delegation": {
+      const req = isObject(input.request) ? input.request : {};
+      const summary = hasText(output.summary_md)
+        ? output.summary_md
+        : `已完成转达任务：${String(req.instruction_md ?? req.action ?? "").slice(0, 120)}`;
+      if (input.job_id) {
+        await updateKeeperActivityByJob(client, input.job_id, "succeeded", summary, input.allowed_refs);
+      }
+      return { kind: "keeper_delegation", action: req.action, summary_md: summary };
     }
     default:
       throw new ApiError(502, "TEACHING_RESULT_INVALID", `未知的教学操作 ${input.operation}`);

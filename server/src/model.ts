@@ -1,5 +1,5 @@
-export type RefKind = "node" | "record" | "route" | "source" | "exam_item";
-export type StoredKind = Exclude<RefKind, "exam_item">;
+export type RefKind = "node" | "record" | "route" | "source" | "exam_item" | "board";
+export type StoredKind = Exclude<RefKind, "exam_item" | "board">;
 
 export interface Locator {
   section?: string;
@@ -11,6 +11,8 @@ export interface Locator {
   start?: number;
   end?: number;
   activity_id?: string;
+  card_id?: string;
+  region?: { x: number; y: number; width: number; height: number };
 }
 
 export interface Ref {
@@ -106,6 +108,7 @@ export type Independence = "unaided" | "with_reference" | "with_hint";
 
 export interface FeedbackDraft {
   target_record_ref: Ref;
+  target_card_id?: string;
   category: "supplement" | "misunderstanding" | "error" | "insufficient_basis";
   severity: "low" | "medium" | "high";
   anchor_quote?: string;
@@ -260,7 +263,72 @@ export type JobKind =
   | "exam_check"
   | "exam_review"
   | "keeper_memory"
-  | "goal_limited";
+  | "goal_limited"
+  | "distill_board"
+  | "keeper_delegation";
+
+export interface BoardCard {
+  id: string;
+  card_no?: string;
+  kind: "text" | "markdown" | "excerpt" | "image" | "scratchpad" | "visual_aid";
+  record_ref?: Ref;
+  source_ref?: Ref;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  z_index: number;
+  content_md?: string;
+  asset_ref?: Ref;
+  revision?: number;
+}
+
+export interface BoardConnector {
+  id: string;
+  from_card_id: string;
+  to_card_id: string;
+  label?: string;
+}
+
+export interface BoardStroke {
+  id: string;
+  points: { x: number; y: number; pressure?: number }[];
+  color?: string;
+  width?: number;
+  target_card_id?: string;
+}
+
+export interface FloatingScratchpad {
+  open?: boolean;
+  content_md?: string;
+  strokes?: BoardStroke[];
+}
+
+export interface NodeBoard {
+  node_id: string;
+  graph_id: string;
+  cards_revision: number;
+  strokes_revision: number;
+  cards: BoardCard[];
+  connectors: BoardConnector[];
+  strokes: BoardStroke[];
+  floating_scratchpad: FloatingScratchpad | null;
+  last_distilled_at: string | null;
+  last_distilled_revisions: { cards_revision: number; strokes_revision: number } | null;
+}
+
+export interface BoardSelection {
+  region?: { x: number; y: number; width: number; height: number };
+  card_ids?: string[];
+  include_scratchpad?: boolean;
+  screenshot_data_url?: string;
+}
+
+export interface KeeperDelegation {
+  action: string;
+  target_refs?: Ref[];
+  instruction_md: string;
+}
 
 export interface TeacherInput {
   focus: Focus;
@@ -271,6 +339,7 @@ export interface TeacherInput {
   reference_materials?: { ref: Ref; document: Versioned }[];
   review?: ReviewSnapshot;
   related_review?: RelatedSuggestion;
+  board_context?: Record<string, unknown>;
 }
 
 export interface GoalRequest {
@@ -318,6 +387,9 @@ export interface KeeperInput {
 
 export interface LearnerPreferences {
   proactive_level: "quiet" | "balanced" | "active";
+  board_hint_mode: "sticky" | "sidebar";
+  auto_distill_board: boolean;
+  board_idle_distill_seconds: number;
   visual_preference: "none" | "diagrams" | "interactive";
   visual_style?: string;
 }

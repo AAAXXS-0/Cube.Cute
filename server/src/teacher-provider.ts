@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { fixture } from "./fixtures.ts";
 import { ApiError, canonicalJson, hasText, isObject, versionRef } from "./model.ts";
-import type { EvidenceDraft, FeedbackDraft, Ref, TeacherInput } from "./model.ts";
+import type { EvidenceDraft, FeedbackDraft, KeeperDelegation, Ref, TeacherInput } from "./model.ts";
 import { independenceLevels } from "./study-feedback.ts";
 import { jsonTeachingProvider } from "./teaching-http.ts";
 
@@ -15,6 +15,7 @@ export interface TeacherAnswer {
   resolved_feedback_refs: Ref[];
   clarification_options: { id: string; label_md: string }[];
   related_retraction?: { suggestion_id: string; correction_md: string };
+  keeper_delegations?: KeeperDelegation[];
 }
 
 function referenceKey(ref: unknown): string {
@@ -109,13 +110,14 @@ export function createTeacherProvider(env: NodeJS.ProcessEnv): TeacherProvider {
 
 const text = z.string().max(40_000).regex(/\S/);
 const ref = z.strictObject({
-  kind: z.enum(["node", "record", "route", "source", "exam_item"]),
+  kind: z.enum(["node", "record", "route", "source", "exam_item", "board"]),
   id: z.string().min(1).max(200),
   revision: z.number().int().min(1),
   locator: z.record(z.string(), z.unknown()).optional(),
 });
 const feedbackItems = z.array(z.object({
   target_record_ref: ref,
+  target_card_id: z.string().min(1).max(200).optional(),
   category: z.enum(["supplement", "misunderstanding", "error", "insufficient_basis"]),
   severity: z.enum(["low", "medium", "high"]),
   anchor_quote: text.optional(),
@@ -123,6 +125,11 @@ const feedbackItems = z.array(z.object({
   explanation_md: text.optional(),
   refs: z.array(ref).max(30),
 })).max(30);
+const delegationItems = z.array(z.object({
+  action: z.string().min(1).max(100),
+  target_refs: z.array(ref).max(20).optional(),
+  instruction_md: text,
+})).max(10).optional();
 const clarificationItems = z.array(z.object({ id: z.string().min(1).max(200), label_md: text }))
   .min(2).max(3).optional();
 const evidenceItems = z.array(z.object({
@@ -147,7 +154,8 @@ export function parseTeacherAnswer(input: TeacherInput, raw: unknown): TeacherAn
   const evidence = evidenceItems.safeParse(raw.evidence ?? []);
   const resolutions = z.array(ref).max(30).safeParse(raw.resolved_feedback_refs ?? []);
   const clarifications = clarificationItems.safeParse(raw.clarification_options);
-  if (!feedback.success || !evidence.success || !resolutions.success || !clarifications.success) {
+  const delegations = delegationItems.safeParse(raw.keeper_delegations);
+  if (!feedback.success || !evidence.success || !resolutions.success || !clarifications.success || !delegations.success) {
     throw new ApiError(502, "WORKFLOW_INVALID", "Teacher 核查或掌握证据的字段不合法");
   }
   const correction = z.object({ suggestion_id: z.string().min(1), correction_md: text }).optional()
@@ -189,5 +197,6 @@ export function parseTeacherAnswer(input: TeacherInput, raw: unknown): TeacherAn
     resolved_feedback_refs: resolutions.data as Ref[],
     clarification_options: clarifications.data ?? [],
     related_retraction: correction.data,
+    ...(delegations.data?.length ? { keeper_delegations: delegations.data as KeeperDelegation[] } : {}),
   };
 }

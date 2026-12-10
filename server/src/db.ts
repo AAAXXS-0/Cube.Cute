@@ -106,6 +106,19 @@ export async function checkedFocus(
 export async function readRef(client: PoolClient, learner: string, ref: Ref): Promise<Versioned> {
   const missing = () => new ApiError(404, "REF_UNAVAILABLE", "该引用版本或定位不可用", { ref });
   if (ref.kind === "exam_item") throw missing();
+  if (ref.kind === "board") {
+    const { rows } = await client.query<{ document: Versioned & { cards?: { id: string }[] } }>(
+      "SELECT document FROM board_snapshots WHERE learner_id = $1 AND id = $2 AND revision = $3",
+      [learner, ref.id, ref.revision],
+    );
+    const boardDoc = rows[0]?.document;
+    if (!boardDoc) throw missing();
+    const loc = ref.locator;
+    if (loc?.card_id && !(boardDoc.cards ?? []).some((card) => card.id === loc.card_id)) {
+      throw missing();
+    }
+    return boardDoc;
+  }
   const doc = await getVersion(client, learner, ref.kind, ref.id, ref.revision);
   if (!doc || ("state" in doc && doc.state === "draft")) throw missing();
   const location = ref.locator;

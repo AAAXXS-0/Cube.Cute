@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
+import { buildTeacherBoardContext, enqueueDistillBoard, readBoard } from "./board.ts";
 import { checkCheckpoint, checkRefs, getFocus, getVersion, putVersion, readRef, requireNode, writeFocus } from "./db.ts";
 import { ApiError, canonicalJson, versionRef } from "./model.ts";
-import type { Checkpoint, Focus, Independence, Ref, ResumeRequest, StudyNode, StudyRecord, StudyRoute, TeacherInput } from "./model.ts";
+import type { BoardSelection, Checkpoint, Focus, Independence, Ref, ResumeRequest, StudyNode, StudyRecord, StudyRoute, TeacherInput } from "./model.ts";
 import { enqueue, publicJobColumns } from "./jobs.ts";
 import { relatedForReview } from "./keeper.ts";
 import { calculateRouteMastery, readMastery } from "./mastery.ts";
@@ -44,6 +45,12 @@ export async function startFocus(
     lock: null,
   };
   await writeFocus(client, learner, focus);
+  if (changed && current?.node_id) {
+    const prefs = await readPreferences(client, learner);
+    if (prefs.auto_distill_board) {
+      await enqueueDistillBoard(client, learner, current.node_id, { trigger: "leave" });
+    }
+  }
   return { focus, node_ref: versionRef("node", node) };
 }
 
@@ -176,7 +183,7 @@ export async function saveRecord(
 
 export async function askTeacher(
   client: PoolClient, learner: string, current: Focus | null, body: string, refs: Ref[], intent: string,
-  relatedSuggestionId?: string,
+  relatedSuggestionId?: string, boardSelection?: BoardSelection,
 ) {
   const focus = requireCurrent(current);
   const node = await requireNode(client, learner, focus.node_id);
@@ -199,9 +206,11 @@ export async function askTeacher(
   }
   const combined = [...new Map([...referenceMaterials, ...(review?.reference_materials ?? [])]
     .map((entry) => [canonicalJson(entry.ref), entry])).values()];
+  const boardContext = await buildTeacherBoardContext(client, learner, focus.node_id, boardSelection);
   const input: TeacherInput = {
     focus, focus_node: node, record: question, intent, context_records: contextRecords,
     reference_materials: combined, review: review?.review, related_review: related,
+    ...(boardContext ? { board_context: boardContext } : {}),
   };
   const jobId = await enqueue(client, learner, "teacher_message", focus, input);
   const matches = intent === "ask" ? await searchStudyRecords(client, learner, focus.graph_id, body, "other_graphs") : [];
@@ -454,8 +463,9 @@ export async function workspace(client: PoolClient, learner: string, graphId?: s
   const mastery = progress.mastery as {
     mastery_score?: number; assessed_count?: number; total_objective_count?: number;
   };
+  const board = selectedNode ? await readBoard(client, learner, selectedNode.id) : undefined;
   return {
-    focus, preferences, graphs: rows.map(({ document }) => document), graph, node: selectedNode,
+    focus, preferences, graphs: rows.map(({ document }) => document), graph, node: selectedNode, board,
     ...progress, ...goalState, nodes, jobs,
     visual_aids: visualAids.map(({ document }) => document),
     mastery_summary: {
@@ -475,6 +485,10 @@ export async function setCompletion(client: PoolClient, learner: string, nodeId:
        ON CONFLICT DO NOTHING`,
       [learner, graphId, nodeId],
     );
+    const prefs = await readPreferences(client, learner);
+    if (prefs.auto_distill_board) {
+      await enqueueDistillBoard(client, learner, nodeId, { trigger: "complete" });
+    }
   } else {
     await client.query("DELETE FROM node_completions WHERE learner_id = $1 AND node_id = $2", [learner, nodeId]);
   }

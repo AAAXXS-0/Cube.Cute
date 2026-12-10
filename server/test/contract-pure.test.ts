@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { strToU8, zipSync } from "fflate";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
+import { boardHasDistillableChanges } from "../src/board.ts";
+import { assistEditor } from "../src/editor-assist.ts";
 import { executeWorkflow } from "../src/executor.ts";
 import type { ChatModelClient, TeachingService } from "../src/executor.ts";
 import { extractMaterial, htmlToMarkdown, identifyFile, textSections, chatSections } from "../src/materials.ts";
@@ -11,9 +13,10 @@ import type { MasteryDifficulty, MasteryEvidence } from "../src/mastery.ts";
 import { mockOperation } from "../src/operations.ts";
 import { evaluateScanGate } from "../src/preferences.ts";
 import { rankSemantically } from "../src/semantic.ts";
+import { parseTeacherAnswer } from "../src/teacher-provider.ts";
 import { runTool } from "../src/tools.ts";
 import type { ToolContext } from "../src/tools.ts";
-import type { Ref, ResumeRequest, StudyNode, StudyRecord, StudyRoute } from "../src/model.ts";
+import type { NodeBoard, Ref, ResumeRequest, StudyNode, StudyRecord, StudyRoute } from "../src/model.ts";
 
 const node: StudyNode = {
   id: "node_a", revision: 1, graph_id: "graph_a", kind: "mainline", title: "缓存与 TTL",
@@ -238,4 +241,133 @@ test("workflow executor follows teaching next_step and next_input", async () => 
   assert.equal((execution.output as { outcome: string }).outcome, "ok");
   assert.equal(execution.receipt.model, "fake-model");
   assert.equal(execution.receipt.events[0].event, "started");
+});
+
+test("boardHasDistillableChanges detects empty, unchanged, and modified boards", () => {
+  const base: NodeBoard = {
+    node_id: "node_a", graph_id: "graph_a", cards_revision: 1, strokes_revision: 1,
+    cards: [], connectors: [], strokes: [], floating_scratchpad: null,
+    last_distilled_at: null, last_distilled_revisions: null,
+  };
+  assert.equal(boardHasDistillableChanges(base), false);
+
+  const withCard: NodeBoard = {
+    ...base,
+    cards_revision: 2,
+    cards: [{ id: "c1", kind: "markdown", x: 10, y: 20, width: 200, height: 100, z_index: 1, content_md: "推导 A" }],
+  };
+  assert.equal(boardHasDistillableChanges(withCard), true);
+
+  const distilled: NodeBoard = {
+    ...withCard,
+    last_distilled_revisions: { cards_revision: 2, strokes_revision: 1 },
+  };
+  assert.equal(boardHasDistillableChanges(distilled), false);
+
+  const strokeUpdated: NodeBoard = {
+    ...distilled,
+    strokes_revision: 2,
+    strokes: [{ id: "s1", points: [{ x: 0, y: 0 }, { x: 10, y: 10 }] }],
+  };
+  assert.equal(boardHasDistillableChanges(strokeUpdated), true);
+});
+
+test("mockOperation supports distill_board and keeper_delegation", () => {
+  const boardRef: Ref = { kind: "board", id: "node_a", revision: 1 };
+  const distill = mockOperation({
+    role: "keeper",
+    operation: "distill_board",
+    allowed_refs: [boardRef],
+    node_id: "node_a",
+    request: {
+      board_ref: boardRef,
+      cards: [{ id: "c1", kind: "markdown", content_md: "TTL 到期判断公式" }],
+      floating_scratchpad: { open: true, content_md: "t > T_0 + TTL" },
+    },
+  }) as { records: { body_md: string; source_refs: Ref[] }[]; summary_note_md: string };
+  assert.equal(distill.records.length, 1);
+  assert.match(distill.records[0].body_md, /TTL 到期判断公式/);
+  assert.match(distill.records[0].body_md, /t > T_0 \+ TTL/);
+  assert.deepEqual(distill.records[0].source_refs, [boardRef]);
+  assert.ok(distill.summary_note_md.length > 0);
+
+  const delegation = mockOperation({
+    role: "keeper",
+    operation: "keeper_delegation",
+    allowed_refs: [],
+    request: { action: "dismiss_related", instruction_md: "屏蔽微积分关联提示" },
+  }) as { status: string; summary_md: string };
+  assert.equal(delegation.status, "done");
+  assert.match(delegation.summary_md, /屏蔽微积分关联提示/);
+});
+
+test("parseTeacherAnswer validates target_card_id and keeper_delegations", () => {
+  const question: StudyRecord = {
+    id: "q1", revision: 1, graph_id: "graph_a", node_id: "node_a", kind: "question",
+    body_md: "帮我看看卡片 #1 并把笔记合到上一节", refs: [], created_at: "2026-12-10T00:00:00Z",
+  };
+  const target: StudyRecord = {
+    id: "r1", revision: 1, graph_id: "graph_a", node_id: "node_a", kind: "note",
+    body_md: "缓存不过期", refs: [], created_at: "2026-12-10T00:00:00Z",
+  };
+  const qRef: Ref = { kind: "record", id: "q1", revision: 1 };
+  const tRef: Ref = { kind: "record", id: "r1", revision: 1 };
+  const parsed = parseTeacherAnswer({
+    focus: { graph_id: "graph_a", node_id: "node_a", revision: 1, checkpoint: {}, lock: null },
+    focus_node: node,
+    record: question,
+    intent: "check",
+    review: {
+      target,
+      node,
+      prior_feedback: [],
+      assessment_targets: [],
+      independence: "unaided",
+    },
+  }, {
+    reply_md: "已查看卡片 #1，并已转达 Keeper 整理。",
+    used_refs: [qRef, tRef],
+    feedback: [{
+      target_record_ref: tRef,
+      target_card_id: "c1",
+      category: "error",
+      severity: "medium",
+      anchor_quote: "缓存不过期",
+      hint_md: "需要比较当前时间与 TTL。",
+      refs: [tRef],
+    }],
+    keeper_delegations: [{
+      action: "distill_board",
+      target_refs: [tRef],
+      instruction_md: "把黑板刚写的推导整理成笔记",
+    }],
+  });
+  assert.equal(parsed.feedback[0].target_card_id, "c1");
+  assert.equal(parsed.keeper_delegations?.length, 1);
+  assert.equal(parsed.keeper_delegations?.[0].action, "distill_board");
+});
+
+test("assistEditor handles format, diagram, and exam lock", async () => {
+  const unlockedClient = { query: async () => ({ rows: [] }) } as unknown as PoolClient;
+  const formatted = await assistEditor(unlockedClient, "demo", {
+    action: "format",
+    markdown: "第一行   \r\n\r\n\r\n第二行  ",
+  }, {});
+  assert.equal(formatted.result, "第一行\n\n第二行");
+
+  const diagram = await assistEditor(unlockedClient, "demo", {
+    action: "diagram",
+    description: "缓存命中与回源",
+  }, {});
+  assert.match(diagram.result ?? "", /^flowchart LR/);
+
+  const lockedClient = {
+    query: async () => ({
+      rows: [{ id: "att_1", graph_id: "graph_a", node_id: "exam_1", status: "active", allowed_materials: [], deadline_at: new Date(Date.now() + 60_000) }],
+    }),
+  } as unknown as PoolClient;
+  await assert.rejects(
+    () => assistEditor(lockedClient, "demo", { action: "format", markdown: "abc" }, {}),
+    (err: { status?: number; code?: string }) => err.status === 409 && err.code === "EXAM_LOCKED",
+  );
 });
